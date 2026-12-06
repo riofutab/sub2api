@@ -42,7 +42,7 @@ func (h *OpenAIGatewayHandler) decisions(c *gin.Context, bridge bool) {
 			h.handleFailoverExhausted(c, f, false)
 			return
 		}
-		copyFailoverRetryAfter(c, f.ResponseHeaders)
+		applyRateLimitRetryAfter(c, f, h.cfg)
 		status, typ, message := h.mapUpstreamError(f.StatusCode)
 		writeError(c, status, typ, message)
 	}
@@ -266,7 +266,7 @@ func (h *OpenAIGatewayHandler) decisions(c *gin.Context, bridge bool) {
 			return
 		}
 		if bridge && (result.StatusCode < 200 || result.StatusCode >= 300) {
-			copyFailoverRetryAfter(c, result.UpstreamHeaders)
+			service.SetUpstreamRateLimitRetryAfter(c, result.StatusCode, result.UpstreamHeaders, nil, h.cfg)
 			status, typ, message := h.mapUpstreamError(result.StatusCode)
 			if result.StatusCode == http.StatusBadRequest || result.StatusCode == http.StatusRequestEntityTooLarge || result.StatusCode == http.StatusUnprocessableEntity {
 				status, typ, message = result.StatusCode, "invalid_request_error", "Decisions upstream rejected the request"
