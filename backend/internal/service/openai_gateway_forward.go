@@ -892,10 +892,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// 触发上游拒绝与重连。摘要取自进场形态的 body（密文项只可能来自
 			// 客户端进场请求，重复摘要幂等）。
 			invalidDigests := collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
-			removedReasoningItems := trimOpenAIEncryptedReasoningItems(wsReqBody)
-			if !removedReasoningItems {
+			strippedEncryptedContent := stripOpenAIUnhydratableEncryptedContent(wsReqBody)
+			if !strippedEncryptedContent {
 				logOpenAIWSModeInfo(
-					"reconnect_invalid_encrypted_content_recovery_skip account_id=%d attempt=%d reason=missing_encrypted_reasoning_items",
+					"reconnect_invalid_encrypted_content_recovery_skip account_id=%d attempt=%d reason=missing_encrypted_content_items",
 					account.ID,
 					attempt,
 				)
@@ -1085,14 +1085,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	connectionResetRetryUsed := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	recoverInvalidEncryptedContentHTTP := func(resp *http.Response) (bool, error) {
-		if httpInvalidEncryptedContentRetryTried || ctx.Err() != nil || !openAIRequestHasEncryptedReasoning(body) {
+		if httpInvalidEncryptedContentRetryTried || ctx.Err() != nil || !openAIRequestHasUnhydratableEncryptedContent(body) {
 			return false, nil
 		}
 		decoded, decodeErr := ensureReqBody()
 		if decodeErr != nil {
 			return false, decodeErr
 		}
-		if !trimOpenAIEncryptedReasoningItems(decoded) {
+		if !stripOpenAIUnhydratableEncryptedContent(decoded) {
 			return false, nil
 		}
 		body, err = marshalOpenAIUpstreamJSON(decoded)
@@ -1312,7 +1312,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		var imageOutputSizes []string
 		if reqStream {
 			streamCtx := context.WithValue(ctx, openAIEncryptedContentRecoveryContextKey{},
-				!httpInvalidEncryptedContentRetryTried && openAIRequestHasEncryptedReasoning(body))
+				!httpInvalidEncryptedContentRetryTried && openAIRequestHasUnhydratableEncryptedContent(body))
 			streamResult, err := s.handleStreamingResponseWithReasoning(streamCtx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
 			if err != nil {
 				// #8933: the upstream stream was reset after the connection was
@@ -1329,6 +1329,20 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					}
 					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream stream connection reset before any client output (account: %s): %v", account.Name, err)
 					continue
+				}
+				var encryptedSignal *openAIEncryptedContentRecoverySignal
+				if errors.As(err, &encryptedSignal) {
+					if retry, retryErr := recoverInvalidEncryptedContentHTTP(resp); retryErr != nil {
+						return nil, retryErr
+					} else if retry {
+						continue
+					}
+					// Cancellation can revoke recovery after the signal was raised.
+					// Deliver the original terminal through the normal error path.
+					_ = resp.Body.Close()
+					resp.Body = io.NopCloser(strings.NewReader("event: " + encryptedSignal.eventType + "\ndata: " + string(encryptedSignal.payload) + "\n\n"))
+					_, terminalErr := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
+					return nil, terminalErr
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {
 					if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
