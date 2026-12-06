@@ -70,7 +70,6 @@ func TestJSONProcessingBudgetRejectsNeverFittingBodyAsTooLarge(t *testing.T) {
 	require.NoError(t, ReserveRequestBodyMemory(ctx, 128))
 	err := ReserveJSONProcessingMemory(ctx, body)
 	require.ErrorIs(t, err, ErrRequestBodyMemoryTooLarge, "128 ingress + 768 processing can never fit in 800")
-	require.NotErrorIs(t, err, ErrRequestBodyMemoryBudget, "too large must not be retried as transient overload")
 	require.EqualValues(t, 128, budget.Used())
 
 	shared := NewBodyMemoryBudget(1024)

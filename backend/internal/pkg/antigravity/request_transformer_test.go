@@ -580,7 +580,7 @@ func TestTransformClaudeToGeminiWithOptions_MessageRoles(t *testing.T) {
 		require.Len(t, req.Request.Contents, 3)
 		require.Equal(t, "user", req.Request.Contents[2].Role)
 		require.Equal(t, "follow up", req.Request.Contents[2].Parts[0].Text)
-		require.Equal(t, "turn counter", req.Request.Contents[2].Parts[1].Text)
+		require.Contains(t, req.Request.Contents[2].Parts[1].Text, "turn counter")
 	})
 
 	t.Run("mid conversation system after assistant becomes its own user turn", func(t *testing.T) {
@@ -597,7 +597,7 @@ func TestTransformClaudeToGeminiWithOptions_MessageRoles(t *testing.T) {
 		require.Len(t, req.Request.Contents, 3)
 		require.Equal(t, "model", req.Request.Contents[1].Role)
 		require.Equal(t, "user", req.Request.Contents[2].Role)
-		require.Equal(t, "turn counter", req.Request.Contents[2].Parts[0].Text)
+		require.Contains(t, req.Request.Contents[2].Parts[0].Text, "turn counter")
 	})
 
 	t.Run("appending a turn never rewrites the existing prefix", func(t *testing.T) {

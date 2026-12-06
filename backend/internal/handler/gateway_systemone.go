@@ -65,7 +65,7 @@ func (h *GatewayHandler) systemOne(c *gin.Context, bridge bool) {
 			return
 		}
 		if f != nil {
-			copyFailoverRetryAfter(c, f.ResponseHeaders)
+			applyRateLimitRetryAfter(c, f, h.cfg)
 		}
 		status := http.StatusBadGateway
 		if f != nil {
@@ -223,6 +223,9 @@ func (h *GatewayHandler) systemOne(c *gin.Context, bridge bool) {
 			}
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
+			return
+		}
 
 		accountRelease := selection.ReleaseFunc
 		if !selection.Acquired {
@@ -315,7 +318,7 @@ func (h *GatewayHandler) systemOne(c *gin.Context, bridge bool) {
 
 		if bridge {
 			if result.StatusCode < 200 || result.StatusCode >= 300 {
-				copyFailoverRetryAfter(c, result.UpstreamHeaders)
+				service.SetUpstreamRateLimitRetryAfter(c, result.StatusCode, result.UpstreamHeaders, nil, h.cfg)
 				status, typ, message := h.mapUpstreamError(result.StatusCode)
 				writeError(c, status, typ, message)
 				return

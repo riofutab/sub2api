@@ -16,6 +16,37 @@ type bootstrapItem struct {
 	fields                                   [6]bootstrapSpan
 	typ, namespace, name, callID, id, output string
 	automation, delegation                   bool
+	autoCandidate, delegationCandidate       bool
+}
+
+func (it *bootstrapItem) missingOrBlankCallID() bool {
+	kind := it.fields[bootstrapCallID].kind
+	return kind == 0 || kind == '"' && strings.TrimSpace(it.callID) == ""
+}
+
+// historicalContextAllowed 判断非候选项能否与 bootstrap 候选共存：兄弟候选与 agent 独立
+// 上下文、带 id 的 item_reference、服务端托管调用、能明确配对的 *_call 与 *_call_output。
+func (it *bootstrapItem) historicalContextAllowed() bool {
+	if it.missingOrBlankCallID() {
+		if it.autoCandidate || it.delegationCandidate {
+			return true
+		}
+		if it.typ == "function_call_output" && it.namespace == "agent" &&
+			strings.TrimSpace(it.name) != "" && it.fields[bootstrapOutput].kind == '"' {
+			return true
+		}
+	}
+	switch {
+	case it.typ == "item_reference":
+		return strings.TrimSpace(it.id) != ""
+	case isResponsesServerSideCallType(it.typ):
+		return true
+	case it.typ == "tool_search_call":
+		return strings.TrimSpace(it.callID) != "" || strings.TrimSpace(it.id) != ""
+	case strings.HasSuffix(it.typ, "_call") || isResponsesCallOutputType(it.typ):
+		return strings.TrimSpace(it.callID) != ""
+	}
+	return true
 }
 
 const (
@@ -69,25 +100,29 @@ func normalizeCodexBootstrapKinds(body []byte, automation, delegation bool) ([]b
 		if it.typ != "function_call_output" || it.fields[bootstrapOutput].kind != '"' {
 			continue
 		}
-		possibleAuto := automation && it.namespace == "codex_app" && it.name == "automation_update"
-		possibleDelegation := delegation && isCodexDelegationTool(it.namespace, it.name)
+		// 共存判断需要知道另一类候选是否合法，所以不受 automation/delegation 开关限制。
+		possibleAuto := it.namespace == "codex_app" && it.name == "automation_update"
+		possibleDelegation := isCodexDelegationTool(it.namespace, it.name)
 		if !possibleAuto && !possibleDelegation {
 			continue
 		}
 		it.output = scan.text(it.fields[bootstrapOutput])
-		it.automation = possibleAuto && (validCodexAutomationBootstrap(it.output) || validCodexAutomationHeartbeat(it.output))
-		it.delegation = possibleDelegation && validCodexDelegationEnvelope(it.output)
+		it.autoCandidate = possibleAuto && (validCodexAutomationBootstrap(it.output) || validCodexAutomationHeartbeat(it.output))
+		it.delegationCandidate = possibleDelegation && validCodexDelegationEnvelope(it.output)
+		it.automation = automation && it.autoCandidate
+		it.delegation = delegation && it.delegationCandidate
 	}
+	// automation 与 delegation 都允许可明确配对的历史上下文（上游 #9033）。
 	previousOK := scan.previous.kind == 0 || scan.previous.kind == '"'
-	autoOK := automation && previousOK && strings.TrimSpace(scan.text(scan.previous)) == ""
+	autoOK := automation && previousOK
 	autoCount := 0
 	for _, it := range scan.items {
 		if it.automation {
 			autoCount++
-			if it.fields[bootstrapCallID].kind != 0 && (it.fields[bootstrapCallID].kind != '"' || strings.TrimSpace(it.callID) != "") {
+			if !it.missingOrBlankCallID() {
 				autoOK = false
 			}
-		} else if it.typ == "item_reference" || strings.HasSuffix(it.typ, "_call") || isResponsesCallOutputType(it.typ) {
+		} else if !it.historicalContextAllowed() {
 			autoOK = false
 		}
 	}
@@ -101,17 +136,11 @@ func normalizeCodexBootstrapKinds(body []byte, automation, delegation bool) ([]b
 		}
 		if it.delegation {
 			delegationCount++
-			if it.fields[bootstrapCallID].kind != 0 && (it.fields[bootstrapCallID].kind != '"' || strings.TrimSpace(it.callID) != "") {
+			if !it.missingOrBlankCallID() {
 				delegationOK = false
 			}
-		} else if it.typ == "item_reference" {
-			if strings.TrimSpace(it.id) == "" {
-				delegationOK = false
-			}
-		} else if strings.HasSuffix(it.typ, "_call") || isResponsesCallOutputType(it.typ) {
-			if strings.TrimSpace(it.callID) == "" {
-				delegationOK = false
-			}
+		} else if !it.historicalContextAllowed() {
+			delegationOK = false
 		}
 	}
 	delegationChanged := delegationOK && delegationCount > 0

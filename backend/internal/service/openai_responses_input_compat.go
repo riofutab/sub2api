@@ -68,8 +68,11 @@ func sanitizeOpenAIResponsesOrphanToolOutputsWithPolicy(reqBody map[string]any, 
 		// named function outputs without a preceding function call. Preserve
 		// their native type, namespace and output instead of silently dropping
 		// the request that started the turn.
-		if callID == "" && strings.TrimSpace(firstNonEmptyString(item["type"])) == "function_call_output" &&
-			strings.TrimSpace(firstNonEmptyString(item["name"])) != "" {
+		if isStandaloneNamedFunctionCallOutput(
+			firstNonEmptyString(item["type"]),
+			callID,
+			firstNonEmptyString(item["name"]),
+		) {
 			if !strictHTTP {
 				keep(nil)
 				continue
@@ -119,6 +122,12 @@ func openAIResponsesInputMayNeedTruncation(_ []byte) bool {
 	// See truncateOpenAIResponsesInputText. Returning false also avoids decoding
 	// very large bodies solely for a mutation that must not happen.
 	return false
+}
+
+// SanitizeStrictHTTPResponsesBody exposes the same policy to HTTP ingress so
+// validation cannot reject malformed delegation items before forwarding repairs them.
+func SanitizeStrictHTTPResponsesBody(body []byte) ([]byte, bool, error) {
+	return sanitizeStrictHTTPResponsesBody(body)
 }
 
 // sanitizeStrictHTTPResponsesBody patches only input; untouched items retain

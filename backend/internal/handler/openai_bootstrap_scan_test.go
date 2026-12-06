@@ -13,7 +13,7 @@ import (
 func referenceBootstrapKinds(body []byte, automation, delegation bool) ([]byte, bool, bool) {
 	var a, d bool
 	if automation {
-		body, a = referenceCodexCallOutputBootstrap(body, isCodexAutomationCandidate, false)
+		body, a = referenceCodexCallOutputBootstrap(body, isCodexAutomationCandidate, true)
 	}
 	if delegation {
 		body, d = referenceCodexCallOutputBootstrap(body, isCodexDelegationCandidate, true)
@@ -72,6 +72,11 @@ func bootstrapTestItems() []string {
 		strings.TrimSuffix(d, "}") + `,"call_id":null}`,
 		strings.TrimSuffix(a, "}") + `,"call_id":"paired"}`,
 		`{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":{}}`,
+		`{"type":"web_search_call","id":"ws_1"}`, `{"type":"image_generation_call"}`,
+		`{"type":"tool_search_call","id":"ts_1"}`, `{"type":"tool_search_call"}`,
+		`{"type":"function_call_output","namespace":"agent","name":"browser_tabs","output":"tabs"}`,
+		`{"type":"function_call_output","namespace":"agent","name":" ","output":"tabs"}`,
+		`{"type":"function_call_output","namespace":"agent","name":"browser_tabs","output":{}}`,
 	}
 }
 
