@@ -1812,6 +1812,17 @@ func isResponsesCallOutputType(typ string) bool {
 	return strings.HasSuffix(typ, "_call_output") || typ == "tool_search_output"
 }
 
+// isResponsesServerSideCallType 识别服务端托管的 Responses *_call 历史项。
+// 这类项不与客户端 *_call_output 配对，协议上不带 call_id（且 store=false 回放可能无 id）。
+func isResponsesServerSideCallType(typ string) bool {
+	switch typ {
+	case "web_search_call", "x_search_call", "file_search_call", "code_interpreter_call", "image_generation_call", "mcp_call":
+		return true
+	default:
+		return false
+	}
+}
+
 func isCodexDelegationTool(namespace, name string) bool {
 	return (namespace == "codex_app" || namespace == "codex_tui") &&
 		(name == "create_thread" || name == "send_message_to_thread")
@@ -1882,77 +1893,107 @@ func validCodexAutomationLastRun(value string) bool {
 	return err == nil && runAt.UnixMilli() == epochMillis
 }
 
+// validCodexAutomationHeartbeat 校验 Codex Desktop 生成的 <heartbeat> 触发信封。
+// Codex Desktop 通过字符串拼接写入 <instructions> 正文，不会对用户 prompt 中的
+// `&`、`<OrderNo>` 等字符做 XML 转义，因此外层标签仍按精确字面量严格校验，
+// 而 <instructions>...</instructions> 内部作为原始文本提取。
 func validCodexAutomationHeartbeat(value string) bool {
-	decoder := xml.NewDecoder(strings.NewReader(value))
-	var rootSeen, automationIDSeen bool
-	var childName string
-	var childText bytes.Buffer
-	fields := make(map[string]string)
-	depth := 0
+	rest := strings.TrimSpace(value)
+	if !strings.HasPrefix(rest, "<heartbeat>") || !strings.HasSuffix(rest, "</heartbeat>") {
+		return false
+	}
+	inner := rest[len("<heartbeat>") : len(rest)-len("</heartbeat>")]
+
+	fields := make(map[string]string, 3)
 	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			id := fields["automation_id"]
-			timestamp, hasTime := fields["current_time_iso"]
-			instructions, hasInstructions := fields["instructions"]
-			if hasTime != hasInstructions {
-				return false
-			}
-			if hasTime {
-				if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil || strings.TrimSpace(instructions) == "" {
-					return false
-				}
-			}
-			return rootSeen && automationIDSeen && depth == 0 &&
-				strings.TrimSpace(id) == id && validCodexAutomationID(id)
+		inner = strings.TrimSpace(inner)
+		if inner == "" {
+			break
 		}
-		if err != nil {
+		var tagName, closeTag string
+		switch {
+		case strings.HasPrefix(inner, "<automation_id>"):
+			tagName, closeTag = "automation_id", "</automation_id>"
+		case strings.HasPrefix(inner, "<current_time_iso>"):
+			tagName, closeTag = "current_time_iso", "</current_time_iso>"
+		case strings.HasPrefix(inner, "<instructions>"):
+			tagName, closeTag = "instructions", "</instructions>"
+		default:
 			return false
 		}
-		switch current := token.(type) {
-		case xml.StartElement:
-			depth++
-			if current.Name.Space != "" || len(current.Attr) != 0 || depth > 2 {
-				return false
-			}
-			if depth == 1 {
-				if rootSeen || current.Name.Local != "heartbeat" {
-					return false
-				}
-				rootSeen = true
-			} else {
-				childName = current.Name.Local
-				switch childName {
-				case "automation_id", "current_time_iso", "instructions":
-				default:
-					return false
-				}
-				if _, duplicate := fields[childName]; duplicate {
-					return false
-				}
-				childText.Reset()
-			}
-		case xml.EndElement:
-			if current.Name.Space != "" {
-				return false
-			}
-			if depth == 2 {
-				fields[childName] = childText.String()
-				automationIDSeen = automationIDSeen || childName == "automation_id"
-			}
-			depth--
-			if depth < 0 {
-				return false
-			}
-		case xml.CharData:
-			if depth == 2 {
-				_, _ = childText.Write(current)
-			} else if len(bytes.TrimSpace(current)) != 0 {
-				return false
-			}
-		case xml.Comment, xml.ProcInst, xml.Directive:
+		if _, duplicate := fields[tagName]; duplicate {
 			return false
 		}
+		inner = inner[len("<")+len(tagName)+len(">"):]
+		var end int
+		if tagName == "instructions" {
+			end = findHeartbeatInstructionsEnd(inner, fields)
+		} else {
+			end = strings.Index(inner, closeTag)
+		}
+		if end < 0 {
+			return false
+		}
+		fields[tagName] = inner[:end]
+		inner = inner[end+len(closeTag):]
+	}
+
+	id, hasID := fields["automation_id"]
+	if !hasID || strings.TrimSpace(id) != id || !validCodexAutomationID(id) {
+		return false
+	}
+	timestamp, hasTime := fields["current_time_iso"]
+	instructions, hasInstructions := fields["instructions"]
+	if hasTime != hasInstructions {
+		return false
+	}
+	if hasTime {
+		if strings.TrimSpace(timestamp) != timestamp {
+			return false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil {
+			return false
+		}
+		if strings.TrimSpace(instructions) == "" || strings.Contains(instructions, "</heartbeat>") {
+			return false
+		}
+	}
+	return true
+}
+
+// findHeartbeatInstructionsEnd 寻找与当前 <instructions> 配对的结束标签偏移。
+// 允许正文内包含字面量 `</instructions>`，仅当其后（跳过空白）紧跟信封结尾或尚未出现的
+// 合法兄弟标签（`<automation_id>` / `<current_time_iso>`）时才视为结束边界；
+// 若其后紧跟重复标签，直接返回 -1 拒绝。
+func findHeartbeatInstructionsEnd(inner string, fields map[string]string) int {
+	const closeTag = "</instructions>"
+	offset := 0
+	for {
+		rel := strings.Index(inner[offset:], closeTag)
+		if rel < 0 {
+			return -1
+		}
+		end := offset + rel
+		after := strings.TrimSpace(inner[end+len(closeTag):])
+		if after == "" {
+			return end
+		}
+		if strings.HasPrefix(after, "<instructions>") {
+			return -1
+		}
+		if strings.HasPrefix(after, "<automation_id>") {
+			if _, seen := fields["automation_id"]; !seen {
+				return end
+			}
+			return -1
+		}
+		if strings.HasPrefix(after, "<current_time_iso>") {
+			if _, seen := fields["current_time_iso"]; !seen {
+				return end
+			}
+			return -1
+		}
+		offset = end + len(closeTag)
 	}
 }
 

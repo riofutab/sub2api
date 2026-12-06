@@ -400,14 +400,23 @@ func removeOpenAIResponsesRejectedReasoningContentAtIndex(body []byte, index int
 // 吃一次重试。与 removeOpenAIResponsesRejectedStatusAtIndex 同一范式。
 func removeOpenAIResponsesRejectedNamespaceAtIndex(body []byte, index int) ([]byte, string, bool, error) {
 	itemPath := fmt.Sprintf("input.%d", index)
-	rejectedType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, itemPath+".type").String()))
-	if !isOpenAIResponsesToolCallItemType(rejectedType) {
+	item := gjson.GetBytes(body, itemPath)
+	rejectedType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+	if !isOpenAIResponsesToolCallItemType(rejectedType) &&
+		(rejectedType != "function_call_output" || !isCodexExternalMessageOutputItem(item)) {
 		return nil, "", false, nil
 	}
 	if !gjson.GetBytes(body, itemPath+".namespace").Exists() {
 		return nil, "", false, nil
 	}
-	retryBody, err := stripOpenAIResponsesInputNamespacesOfType(body, rejectedType)
+	var retryBody []byte
+	var err error
+	if rejectedType == "function_call_output" {
+		// 普通工具结果不带 namespace，只清 Codex ExternalMessage 形态的独立输出。
+		retryBody, err = stripOpenAIResponsesInputNamespacesWhere(body, isCodexExternalMessageOutputItem)
+	} else {
+		retryBody, err = stripOpenAIResponsesInputNamespacesOfType(body, rejectedType)
+	}
 	if err != nil {
 		return nil, "", false, fmt.Errorf("delete rejected namespace at input[%d]: %w", index, err)
 	}
