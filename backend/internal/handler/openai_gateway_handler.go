@@ -3845,8 +3845,8 @@ func (h *OpenAIGatewayHandler) handleForwardRequestBodyMemoryOverload(c *gin.Con
 	}
 	streamStarted = streamStarted || c.Writer.Written()
 	if tooLarge {
-		h.handleStreamingAwareError(c, http.StatusRequestEntityTooLarge, "invalid_request_error",
-			"Request body is too large for this instance to process", streamStarted)
+		h.handleStreamingAwareErrorWithCode(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "request_too_large",
+			"Request body is too large for this instance to process", streamStarted, false)
 		c.Abort()
 		return true
 	}
