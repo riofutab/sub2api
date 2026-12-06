@@ -105,12 +105,7 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 // 与 context-fragments 还会产出 proposed_plan、untrusted_content。
 func validCodexUntrustedContext(name, output string) bool {
 	switch name {
-	case "browser_tabs":
-		// Desktop wraps the tab list as ambient UI state.
-		payload, ok := strings.CutPrefix(strings.TrimSpace(output), `<in-app-browser-context source="ambient-ui-state">`)
-		payload, closed := strings.CutSuffix(payload, "</in-app-browser-context>")
-		return ok && closed && strings.TrimSpace(payload) != ""
-	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
+	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
 		return strings.TrimSpace(output) != ""
 	case "untrusted_content":
 		// Codex's fallback for an unnamed context source can carry any text, including an empty value.
