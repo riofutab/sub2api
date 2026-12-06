@@ -1073,6 +1073,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	compactModelFallbackRetried := false
 	httpOAuth401RecoveryTried := false
 	agentTaskRecoveryTried := false
+	// #8933: the whole request gets at most one extra attempt after an upstream
+	// connection reset that happened before any byte reached the client. The
+	// retry stays on the same account and is invisible to failover accounting.
+	connectionResetRetryUsed := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	recoverInvalidEncryptedContentHTTP := func(resp *http.Response) (bool, error) {
 		if httpInvalidEncryptedContentRetryTried || ctx.Err() != nil || !openAIRequestHasEncryptedReasoning(body) {
@@ -1139,6 +1143,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Send request
 		upstreamStart := time.Now()
+		// Snapshot the client-visible byte count before the attempt so the reset
+		// retry below can prove this attempt wrote nothing (keepalive comments are
+		// excluded, matching the first-output failover accounting).
+		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		resp, err := s.doOpenAIUpstreamWithClientKeepalive(c, reqStream, openAIResponsesUpstreamWaitPing, upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if headerGuard != nil && headerGuard.stopHeaderWait() {
@@ -1158,6 +1166,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			if headerGuard != nil {
 				headerGuard.close()
+			}
+			// #8933: a reset/EOF on the established upstream connection failed this
+			// request before the first client byte. The same account is still healthy
+			// (the shared connection died), so replay once on a fresh connection
+			// instead of turning the incident into an account failure / 502.
+			if !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
+			) {
+				connectionResetRetryUsed = true
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream connection reset before any client output (account: %s): %v", account.Name, err)
+				continue
 			}
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
 			// a failover so the handler switches to a healthy account, and temporarily
@@ -1290,19 +1309,20 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				!httpInvalidEncryptedContentRetryTried && openAIRequestHasEncryptedReasoning(body))
 			streamResult, err := s.handleStreamingResponseWithReasoning(streamCtx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
 			if err != nil {
-				var encryptedSignal *openAIEncryptedContentRecoverySignal
-				if errors.As(err, &encryptedSignal) {
-					if retry, retryErr := recoverInvalidEncryptedContentHTTP(resp); retryErr != nil {
-						return nil, retryErr
-					} else if retry {
-						continue
+				// #8933: the upstream stream was reset after the connection was
+				// established but before any byte reached the client. Replay once on
+				// the same account; the reset is a transport incident, not an account
+				// failure, so no failover/health bookkeeping is involved.
+				var resetFailoverErr *UpstreamFailoverError
+				if !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
+					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
+				) {
+					connectionResetRetryUsed = true
+					if resp.Body != nil {
+						_ = resp.Body.Close()
 					}
-					// Cancellation can revoke recovery after the signal was raised.
-					// Deliver the original terminal through the normal error path.
-					_ = resp.Body.Close()
-					resp.Body = io.NopCloser(strings.NewReader("event: " + encryptedSignal.eventType + "\ndata: " + string(encryptedSignal.payload) + "\n\n"))
-					_, terminalErr := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
-					return nil, terminalErr
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream stream connection reset before any client output (account: %s): %v", account.Name, err)
+					continue
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {
 					if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
