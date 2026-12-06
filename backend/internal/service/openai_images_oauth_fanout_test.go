@@ -29,11 +29,12 @@ type fanoutUpstreamStub struct {
 	mu        sync.Mutex
 	requests  []*http.Request
 	bodies    [][]byte
+	proxyURLs []string
 	inFlight  int
 	maxFlight int
 }
 
-func (u *fanoutUpstreamStub) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+func (u *fanoutUpstreamStub) Do(req *http.Request, proxyURL string, _ int64, _ int) (*http.Response, error) {
 	body, _ := io.ReadAll(req.Body)
 	_ = req.Body.Close()
 
@@ -41,6 +42,7 @@ func (u *fanoutUpstreamStub) Do(req *http.Request, _ string, _ int64, _ int) (*h
 	call := len(u.requests)
 	u.requests = append(u.requests, req)
 	u.bodies = append(u.bodies, body)
+	u.proxyURLs = append(u.proxyURLs, proxyURL)
 	u.inFlight++
 	u.maxFlight = max(u.maxFlight, u.inFlight)
 	u.mu.Unlock()
@@ -344,4 +346,19 @@ func TestOpenAIGatewayServiceForwardImages_OAuthFanoutAppliesEditMaskToEveryImag
 	}
 	require.Equal(t, "png", gjson.Get(rec.Body.String(), "output_format").String())
 	require.Equal(t, "2x2", gjson.Get(rec.Body.String(), "size").String())
+}
+
+func TestOpenAIGatewayServiceForwardImages_OAuthFanoutFailsClosedWhenBoundProxyMissing(t *testing.T) {
+	body := `{"model":"gpt-image-1","prompt":"draw a cat","n":2}`
+	upstream := &fanoutUpstreamStub{respond: func(call int, _ *http.Request) (*http.Response, error) {
+		return fanoutSSEResponse(fmt.Sprintf("req_proxy_%d", call+1), fanoutImageBody(call)), nil
+	}}
+	svc, c, _, parsed, account := newFanoutImagesTest(t, body, upstream)
+	proxyID := int64(9)
+	account.ProxyID = &proxyID
+
+	_, err := svc.ForwardImages(context.Background(), c, account, []byte(body), parsed, "")
+
+	require.NoError(t, err)
+	require.Equal(t, []string{FailClosedProxyURL, FailClosedProxyURL}, upstream.proxyURLs, "a bound but unloaded proxy must never fall back to a direct connection")
 }

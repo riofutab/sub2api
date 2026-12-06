@@ -139,10 +139,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuthFanout(
 		requests = append(requests, upstreamReq)
 	}
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
-	}
+	proxyURL := AccountProxyURLFailClosed(account)
 	clientCtx := c.Request.Context()
 	writerSizeBeforeResponse := OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c)
 
