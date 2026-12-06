@@ -14,10 +14,27 @@ import (
 
 var codexSelectedPageName = regexp.MustCompile(`^codex_apps_selected_page_part_([1-9][0-9]*)_of_([1-9][0-9]*)$`)
 
+// codexContextTagName is the shape of the context names Codex derives from
+// its context keys; only such names are safe to embed in a tag.
+var codexContextTagName = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
+
+// mayContainCodexAgentContext is the cheap gate for agent context outputs.
+// Names are not enumerated: Codex keeps adding context tools, and any agent
+// namespace output without a call_id is injected context, not a tool result.
+// The type and namespace are JSON strings, which appear literally unless a
+// \u escape spells their letters; without either the body cannot match.
+func mayContainCodexAgentContext(body []byte) bool {
+	if !service.JSONMayEscapePlainASCII(body) &&
+		(!bytes.Contains(body, []byte("function_call_output")) || !bytes.Contains(body, []byte("agent"))) {
+		return false
+	}
+	return service.ResponsesInputHasAgentFunctionCallOutput(body)
+}
+
 // Codex injects external context as standalone outputs, without a model tool call.
 // Use the legacy user-message representation for HTTP Responses interoperability.
 func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
-	if !mayContainCodexUntrustedContext(body) || !hasUniqueJSONMembers(body) {
+	if !(mayContainCodexAgentContext(body) || mayContainCodexUntrustedContext(body)) || !hasUniqueJSONMembers(body) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
@@ -57,11 +74,12 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 		output := *rawOutput
 		var text string
 		switch {
-		case namespace == "agent" && validCodexUntrustedContext(name, output):
-			text = "<external_" + name + ">" + output + "</external_" + name + ">"
-			if validCodexPageContext(name, output) {
-				text = "<external_" + name + ">\n" + output + "\n</external_" + name + ">"
+		case namespace == "agent":
+			agentText, ok := codexUntrustedContextText(name, output)
+			if !ok {
+				continue
 			}
+			text = agentText
 		case namespace == "guardian" && validCodexGuardianContext(name, output):
 			text = "<external_" + name + ">" + output + "</external_" + name + ">"
 		case namespace == "cloud_threads" && name == "send_message" && validCodexCloudDelegationEnvelope(output):
@@ -98,6 +116,39 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 		return body, false
 	}
 	return encoded, true
+}
+
+// codexUntrustedContextText renders an agent context output as user text.
+// Known context names keep their existing tags and format checks. Any other
+// name is still context when it comes from the agent namespace, so it is
+// rendered the way Codex renders context when it does not send it as a tool
+// output: <external_{name}>. The name is client supplied, so it is only used
+// as a tag when it has the shape Codex derives names in; anything else falls
+// back to a generic tag.
+func codexUntrustedContextText(name, output string) (string, bool) {
+	if !knownCodexUntrustedContextName(name) {
+		tag := "agent_context"
+		if codexContextTagName.MatchString(name) {
+			tag = name
+		}
+		return "<external_" + tag + ">" + output + "</external_" + tag + ">", true
+	}
+	if !validCodexUntrustedContext(name, output) {
+		return "", false
+	}
+	text := "<external_" + name + ">" + output + "</external_" + name + ">"
+	if validCodexPageContext(name, output) {
+		text = "<external_" + name + ">\n" + output + "\n</external_" + name + ">"
+	}
+	return text, true
+}
+
+func knownCodexUntrustedContextName(name string) bool {
+	switch name {
+	case "codex_apps_open_page", "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
+		return true
+	}
+	return codexSelectedPageName.MatchString(name)
 }
 
 // validCodexUntrustedContext 覆盖 agent 命名空间的独立上下文。#8769 观察到的 browser_info、
@@ -189,23 +240,14 @@ func validCodexPageSnapshot(text string) bool {
 var (
 	codexFunctionCallOutputMarker = []byte("function_call_output")
 	codexUntrustedContextMarkers  = [][]byte{
-		[]byte("codex_apps_open_page"),
-		[]byte("codex_apps_selected_page_part_"),
-		[]byte("browser_info"),
-		[]byte("browser_tabs"),
-		[]byte("terminal_info"),
-		[]byte("goal_objective"),
-		[]byte("untrusted_context"),
-		[]byte("proposed_plan"),
-		[]byte("untrusted_content"),
-		[]byte("ide_context"),
 		[]byte("guardian_"),
 		[]byte("cloud_threads"),
 	}
 )
 
-// mayContainCodexUntrustedContext is a byte precheck before the uniqueness scan and
-// full decode. Without the literal markers, only escaped letters could spell them.
+// mayContainCodexUntrustedContext is the byte precheck for the guardian and
+// cloud_threads namespaces; agent outputs go through mayContainCodexAgentContext.
+// Without the literal markers, only escaped letters could spell them.
 func mayContainCodexUntrustedContext(body []byte) bool {
 	if service.JSONMayEscapePlainASCII(body) {
 		return true
