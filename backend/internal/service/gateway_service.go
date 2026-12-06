@@ -965,6 +965,9 @@ type GatewayService struct {
 	windowCostPrefetchSF  singleflight.Group // 按"账号集合+窗口起点"合并并发的窗口费用聚合回源
 	modelsListCache       *gocache.Cache
 	modelsListCacheTTL    time.Duration
+
+	modelAvailabilityDiagCache modelAvailabilityDiagnosisCache
+
 	settingService        *SettingService
 	responseHeaderFilter  *responseheaders.CompiledHeaderFilter
 	debugModelRouting     atomic.Bool
