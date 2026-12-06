@@ -1600,6 +1600,15 @@ func mixedListingModelAllowed(groupPlatform, model string) bool {
 	return groupPlatform == PlatformGemini && isAntigravityGeminiModel(model)
 }
 
+// listModelCatalogAccounts 按持久配置列出目录候选账号：临时的额度、余额、限流封锁只影响路由，
+// 不改变模型归属。Simple 模式开启分组隔离时，未分组密钥只看未分组账号。
+func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
+	if groupID == nil && s.cfg.SimpleModeGroupIsolationEnabled() {
+		return s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, domain.ConcretePlatformIDs())
+	}
+	return s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, domain.ConcretePlatformIDs(), true)
+}
+
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if s.modelsListCache != nil {
@@ -1612,9 +1621,8 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	}
 	modelsListCacheMissTotal.Add(1)
 
-	// Catalog membership follows persistent configuration. Temporary quota,
-	// balance, and rate-limit blocks affect routing, not model identity.
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, domain.ConcretePlatformIDs(), true)
+	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
+
 	if err != nil || len(accounts) == 0 {
 		return nil
 	}
@@ -1765,7 +1773,7 @@ func (s *GatewayService) GetModelCatalogPlatforms(ctx context.Context, groupID *
 		return platforms
 	}
 
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, domain.ConcretePlatformIDs(), true)
+	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
 	if err != nil {
 		return platforms
 	}
