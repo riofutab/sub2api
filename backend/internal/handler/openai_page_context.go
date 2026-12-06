@@ -34,7 +34,7 @@ func mayContainCodexAgentContext(body []byte) bool {
 // Codex injects external context as standalone outputs, without a model tool call.
 // Use the legacy user-message representation for HTTP Responses interoperability.
 func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
-	if !(mayContainCodexAgentContext(body) || mayContainCodexUntrustedContext(body)) || !hasUniqueJSONMembers(body) {
+	if (!mayContainCodexAgentContext(body) && !mayContainCodexUntrustedContext(body)) || !hasUniqueJSONMembers(body) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
