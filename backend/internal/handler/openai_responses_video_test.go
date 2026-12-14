@@ -32,7 +32,9 @@ func TestResponsesVideoSkipsChatOnlyAccountAfterModelMapping(t *testing.T) {
 	require.Equal(t, []string{"https://upstream.example/v1/responses"}, urls)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.JSONEq(t, gjson.Get(body, "tools").Raw, gjson.GetBytes(bodies[0], "tools").Raw)
-	require.JSONEq(t, gjson.Get(body, "input").Raw, gjson.GetBytes(bodies[0], "input").Raw)
+	// The fork normalizes untyped role items before forwarding; video content must be unchanged.
+	expectedInput := strings.Replace(gjson.Get(body, "input").Raw, `"role":"user"`, `"type":"message","role":"user"`, 1)
+	require.JSONEq(t, expectedInput, gjson.GetBytes(bodies[0], "input").Raw)
 }
 
 func TestResponsesVideoReadClientReplay(t *testing.T) {
