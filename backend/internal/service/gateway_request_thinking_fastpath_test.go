@@ -147,8 +147,9 @@ func TestFilterThinkingBlocksInternal_MatchesMapPath(t *testing.T) {
 	for _, tc := range thinkingFilterCases {
 		for _, alwaysThinking := range []bool{false, true} {
 			body := []byte(tc.body)
-			want := filterThinkingBlocksDecoded(body, alwaysThinking)
-			got := filterThinkingBlocksInternal(body, alwaysThinking)
+			policy := thinkingFilterPolicy{alwaysThinking: alwaysThinking}
+			want := filterThinkingBlocksDecoded(body, policy)
+			got := filterThinkingBlocksInternal(body, policy)
 			require.Equal(t, string(want), string(got), "case=%s alwaysThinking=%v", tc.name, alwaysThinking)
 			changed := string(got) != tc.body
 			require.Equal(t, tc.wantFilter[alwaysThinking], changed, "case=%s alwaysThinking=%v", tc.name, alwaysThinking)
@@ -180,6 +181,6 @@ func TestFilterThinkingBlocks_MissingSignatureStillFilteredOnLargeBody(t *testin
 	broken = append(broken, '}')
 
 	out := FilterThinkingBlocks(broken, benchAnthropicChainModel)
-	require.Equal(t, string(filterThinkingBlocksDecoded(broken, false)), string(out))
+	require.Equal(t, string(filterThinkingBlocksDecoded(broken, thinkingFilterPolicy{})), string(out))
 	require.NotContains(t, string(out), "no sig")
 }

@@ -48,14 +48,14 @@ func TestThinkingBlocksNeedFilteringMatchesDecodingPath(t *testing.T) {
 		`{"thinking":{"type":"enabled"}} {}`,
 	}
 	for _, body := range bodies {
-		for _, alwaysThinking := range []bool{false, true} {
-			decoded := filterThinkingBlocksDecoded([]byte(body), alwaysThinking)
+		for _, policy := range []thinkingFilterPolicy{{}, {alwaysThinking: true}, {preserveRedacted: true}} {
+			decoded := filterThinkingBlocksDecoded([]byte(body), policy)
 			changed := !bytes.Equal(decoded, []byte(body))
-			needs, decided := thinkingBlocksNeedFiltering([]byte(body), alwaysThinking)
+			needs, decided := thinkingBlocksNeedFiltering([]byte(body), policy)
 			if decided && json.Valid([]byte(body)) {
-				require.Equal(t, changed, needs, "alwaysThinking=%v body=%s", alwaysThinking, body)
+				require.Equal(t, changed, needs, "policy=%+v body=%s", policy, body)
 			}
-			require.Equal(t, string(decoded), string(filterThinkingBlocksInternal([]byte(body), alwaysThinking)), "alwaysThinking=%v body=%s", alwaysThinking, body)
+			require.Equal(t, string(decoded), string(filterThinkingBlocksInternal([]byte(body), policy)), "policy=%+v body=%s", policy, body)
 		}
 	}
 }
@@ -80,7 +80,7 @@ func TestFilterThinkingBlocksSignedHistorySkipsDecode(t *testing.T) {
 	}
 	body := signedThinkingHistoryBody()
 	allocs := testing.AllocsPerRun(5, func() {
-		got := filterThinkingBlocksInternal(body, false)
+		got := filterThinkingBlocksInternal(body, thinkingFilterPolicy{})
 		if &got[0] != &body[0] {
 			t.Fatal("valid signed history must be returned unchanged")
 		}
@@ -93,10 +93,11 @@ func FuzzThinkingBlocksNeedFiltering(f *testing.F) {
 	f.Add([]byte(`{"thinking":{"type":"adaptive"},"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"d"},{"thinking":1}]}]}`), true)
 	f.Add([]byte(`{"messages":[{"role":"user","role":"assistant","content":[{"type":"thinking","signature":"","signature":"s"}]}]}`), true)
 	f.Fuzz(func(t *testing.T, body []byte, alwaysThinking bool) {
+		policy := thinkingFilterPolicy{alwaysThinking: alwaysThinking}
 		original := append([]byte(nil), body...)
-		decoded := filterThinkingBlocksDecoded(original, alwaysThinking)
-		needs, decided := thinkingBlocksNeedFiltering(body, alwaysThinking)
-		if !bytes.Equal(filterThinkingBlocksInternal(body, alwaysThinking), decoded) {
+		decoded := filterThinkingBlocksDecoded(original, policy)
+		needs, decided := thinkingBlocksNeedFiltering(body, policy)
+		if !bytes.Equal(filterThinkingBlocksInternal(body, policy), decoded) {
 			t.Fatalf("filter output differs from decoding path for %q", body)
 		}
 		if decided && json.Valid(original) && needs == bytes.Equal(decoded, original) {
@@ -113,14 +114,14 @@ func BenchmarkFilterThinkingBlocksSignedHistory(b *testing.B) {
 		b.ReportAllocs()
 		b.SetBytes(int64(len(body)))
 		for i := 0; i < b.N; i++ {
-			_ = filterThinkingBlocksDecoded(body, false)
+			_ = filterThinkingBlocksDecoded(body, thinkingFilterPolicy{})
 		}
 	})
 	b.Run("Precheck", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetBytes(int64(len(body)))
 		for i := 0; i < b.N; i++ {
-			_ = filterThinkingBlocksInternal(body, false)
+			_ = filterThinkingBlocksInternal(body, thinkingFilterPolicy{})
 		}
 	})
 }

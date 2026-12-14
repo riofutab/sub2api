@@ -861,10 +861,26 @@ func validateClaude55DefaultSampling(body []byte, modelName string) error {
 //   - 当 thinking.type 是 "enabled"/"adaptive"：移除缺失/无效 signature 的 thinking 块（避免 400）
 //   - 对要求签名历史完整的 5.5 模型，一旦有无效块，移除历史中的全部 thinking 块
 func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
+	return filterThinkingBlocks(body, mappedModel, false)
+}
+
+type thinkingFilterPolicy struct {
+	alwaysThinking   bool // Models that require an unbroken chain of signed history.
+	preserveRedacted bool // Claude Code on Anthropic OAuth, independent of the chain rule.
+}
+
+func (p thinkingFilterPolicy) acceptsRedactedData() bool {
+	return p.alwaysThinking || p.preserveRedacted
+}
+
+func filterThinkingBlocks(body []byte, mappedModel string, preserveRedacted bool) []byte {
 	if !ShouldPreFilterThinkingBlocks(mappedModel) {
 		return body
 	}
-	return filterThinkingBlocksInternal(body, isClaude55SignedThinkingModel(mappedModel))
+	return filterThinkingBlocksInternal(body, thinkingFilterPolicy{
+		alwaysThinking:   isClaude55SignedThinkingModel(mappedModel),
+		preserveRedacted: preserveRedacted,
+	})
 }
 
 // FilterThinkingBlocksForRetry strips thinking-related constructs for retry scenarios.
@@ -1655,7 +1671,7 @@ func splitToolResultMediaBlocks(content any) (any, []any) {
 //   - 当 thinking.type 是 "enabled"/"adaptive"：移除缺失/无效 signature 的 thinking 块
 //   - 对 5.5 模型，只要历史中有无效 thinking，就移除所有 thinking/redacted_thinking，
 //     避免留下不连续的签名历史
-func filterThinkingBlocksInternal(body []byte, alwaysThinking bool) []byte {
+func filterThinkingBlocksInternal(body []byte, policy thinkingFilterPolicy) []byte {
 	// Fast path: if body doesn't contain "thinking", skip parsing
 	if !bytes.Contains(body, []byte(`"type":"thinking"`)) &&
 		!bytes.Contains(body, []byte(`"type": "thinking"`)) &&
@@ -1667,10 +1683,10 @@ func filterThinkingBlocksInternal(body []byte, alwaysThinking bool) []byte {
 	}
 	// Signed thinking history and top-level thinking config defeat the substring
 	// check on most requests; decide without decoding when nothing is dropped.
-	if needs, decided := thinkingBlocksNeedFiltering(body, alwaysThinking); decided && !needs {
+	if needs, decided := thinkingBlocksNeedFiltering(body, policy); decided && !needs {
 		return body
 	}
-	return filterThinkingBlocksDecoded(body, alwaysThinking)
+	return filterThinkingBlocksDecoded(body, policy)
 }
 
 // thinkingBlocksNeedFiltering reports whether filterThinkingBlocksDecoded would
@@ -1679,7 +1695,7 @@ func filterThinkingBlocksInternal(body []byte, alwaysThinking bool) []byte {
 // during this call. A non-object root is left to the decoding path
 // (decided=false). Invalid JSON needs no separate scan: the decoding path
 // returns it unchanged, so either answer yields the same body.
-func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decided bool) {
+func thinkingBlocksNeedFiltering(body []byte, policy thinkingFilterPolicy) (needs, decided bool) {
 	view := openAIWSPayloadStringView(body)
 	root := gjson.Parse(view)
 	if !root.IsObject() {
@@ -1696,7 +1712,7 @@ func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decid
 		return true
 	})
 
-	thinkingEnabled := alwaysThinking
+	thinkingEnabled := policy.alwaysThinking
 	if thinking.IsObject() {
 		var thinkType gjson.Result
 		thinking.ForEach(func(key, value gjson.Result) bool {
@@ -1757,7 +1773,7 @@ func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decid
 			switch {
 			case typ == "thinking" || typ == "redacted_thinking":
 				if thinkingEnabled && isAssistant {
-					if alwaysThinking && typ == "redacted_thinking" && data.Type == gjson.String && data.Str != "" {
+					if policy.acceptsRedactedData() && typ == "redacted_thinking" && data.Type == gjson.String && data.Str != "" {
 						return true
 					}
 					if signature.Type == gjson.String && signature.Str != "" && signature.Str != antigravity.DummyThoughtSignature {
@@ -1775,14 +1791,14 @@ func thinkingBlocksNeedFiltering(body []byte, alwaysThinking bool) (needs, decid
 	return needs, true
 }
 
-func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
+func filterThinkingBlocksDecoded(body []byte, policy thinkingFilterPolicy) []byte {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return body
 	}
 
 	// Check if thinking is enabled
-	thinkingEnabled := alwaysThinking
+	thinkingEnabled := policy.alwaysThinking
 	if thinking, ok := req["thinking"].(map[string]any); ok {
 		if thinkType, ok := thinking["type"].(string); ok && (thinkType == "enabled" || thinkType == "adaptive") {
 			thinkingEnabled = true
@@ -1821,9 +1837,9 @@ func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
 
 			if blockType == "thinking" || blockType == "redacted_thinking" {
 				// When thinking is enabled and this is an assistant message,
-				// only keep thinking blocks with valid signatures
+				// encrypted redacted_thinking may carry data instead of a signature.
 				if thinkingEnabled && role == "assistant" {
-					if alwaysThinking && blockType == "redacted_thinking" {
+					if policy.acceptsRedactedData() && blockType == "redacted_thinking" {
 						if data, ok := blockMap["data"].(string); ok && data != "" {
 							newContent = append(newContent, block)
 							continue
@@ -1860,7 +1876,7 @@ func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
 	if !filtered {
 		return body
 	}
-	if alwaysThinking {
+	if policy.alwaysThinking {
 		for _, msg := range messages {
 			msgMap, ok := msg.(map[string]any)
 			if !ok {
