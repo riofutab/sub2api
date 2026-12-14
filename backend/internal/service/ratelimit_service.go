@@ -65,6 +65,8 @@ type SuccessfulTestRecoveryResult struct {
 // AccountRecoveryOptions 控制账号恢复时的附加行为。
 type AccountRecoveryOptions struct {
 	InvalidateToken bool
+	testedModel     *string
+	codexTextReset  bool
 }
 
 type geminiUsageCacheEntry struct {
@@ -1972,9 +1974,7 @@ func (s *RateLimitService) persistOpenAICodexSnapshot(ctx context.Context, accou
 	}
 	if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
 		slog.Warn("openai_codex_snapshot_persist_failed", "account_id", account.ID, "error", err)
-		return
 	}
-	notifyOpenAIAutoReset(account.ID)
 }
 
 // parseOpenAIRateLimitResetTime 解析 OpenAI 兼容格式的 429 响应，返回重置时间的 Unix 时间戳
@@ -2442,13 +2442,22 @@ func passiveUsageUpdatesFromHeaders(headers http.Header) map[string]any {
 
 // ClearRateLimit 清除账号的限流状态
 func (s *RateLimitService) ClearRateLimit(ctx context.Context, accountID int64) error {
+	return s.clearRateLimit(ctx, accountID, nil)
+}
+
+// nil 表示显式全量恢复；非 nil 仅删除本次验证过的模型范围。
+func (s *RateLimitService) clearRateLimit(ctx context.Context, accountID int64, scopes []string) error {
 	if err := s.accountRepo.ClearRateLimit(ctx, accountID); err != nil {
 		return err
 	}
 	if err := s.accountRepo.ClearAntigravityQuotaScopes(ctx, accountID); err != nil {
 		return err
 	}
-	if err := s.accountRepo.ClearModelRateLimits(ctx, accountID); err != nil {
+	if scopes == nil {
+		if err := s.accountRepo.ClearModelRateLimits(ctx, accountID); err != nil {
+			return err
+		}
+	} else if err := s.clearModelScopes(ctx, accountID, scopes); err != nil {
 		return err
 	}
 	// 清除限流时一并清理临时不可调度状态，避免周限/窗口重置后仍被本地临时状态阻断。
@@ -2494,10 +2503,17 @@ func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID in
 		}
 	}
 
-	if hasRecoverableRuntimeState(account) {
-		if err := s.ClearRateLimit(ctx, accountID); err != nil {
+	scopes := options.recoveryModelScopes(account)
+	if hasRecoverableAccountState(account) || (scopes == nil && hasNonEmptyMapValue(account.Extra, modelRateLimitsKey)) {
+		if err := s.clearRateLimit(ctx, accountID, scopes); err != nil {
 			return nil, err
 		}
+		result.ClearedRateLimit = true
+	} else if len(scopes) > 0 {
+		if err := s.clearModelScopes(ctx, accountID, scopes); err != nil {
+			return nil, err
+		}
+		s.notifyAccountSchedulingBlockCleared(accountID)
 		result.ClearedRateLimit = true
 	}
 	if result.ClearedError || result.ClearedRateLimit {
@@ -2513,7 +2529,11 @@ func (s *RateLimitService) RecoverAccountState(ctx context.Context, accountID in
 // RecoverAccountAfterSuccessfulTest 将一次成功测试视为正常请求，
 // 按需恢复 error / rate-limit / overload / temp-unsched / model-rate-limit 等运行时状态。
 func (s *RateLimitService) RecoverAccountAfterSuccessfulTest(ctx context.Context, accountID int64) (*SuccessfulTestRecoveryResult, error) {
-	result, err := s.RecoverAccountState(ctx, accountID, AccountRecoveryOptions{})
+	return s.recoverAfterTest(ctx, accountID, AccountRecoveryOptions{})
+}
+
+func (s *RateLimitService) recoverAfterTest(ctx context.Context, accountID int64, options AccountRecoveryOptions) (*SuccessfulTestRecoveryResult, error) {
+	result, err := s.RecoverAccountState(ctx, accountID, options)
 	if err == nil {
 		resumeSchedulingAfterRecovery(ctx, s.accountRepo, accountID, "successful_test")
 	}
@@ -2537,7 +2557,7 @@ func (s *RateLimitService) ClearTempUnschedulable(ctx context.Context, accountID
 	return nil
 }
 
-func hasRecoverableRuntimeState(account *Account) bool {
+func hasRecoverableAccountState(account *Account) bool {
 	if account == nil {
 		return false
 	}
@@ -2547,8 +2567,7 @@ func hasRecoverableRuntimeState(account *Account) bool {
 	if len(account.Extra) == 0 {
 		return false
 	}
-	return hasNonEmptyMapValue(account.Extra, "model_rate_limits") ||
-		hasNonEmptyMapValue(account.Extra, "antigravity_quota_scopes")
+	return hasNonEmptyMapValue(account.Extra, "antigravity_quota_scopes")
 }
 
 func hasNonEmptyMapValue(extra map[string]any, key string) bool {

@@ -91,7 +91,7 @@ func openAIResponsesInputMayNeedOrphanCleanup(body []byte, strictHTTP ...bool) b
 				if bytes.IndexByte(value, '\\') >= 0 {
 					return false
 				}
-				return !isCodexToolCallOutputItemType(parseRawJSONView(value).Str)
+				return !openAIResponsesOrphanCleanupCandidate(parseRawJSONView(value).Str)
 			}) {
 				return true
 			}

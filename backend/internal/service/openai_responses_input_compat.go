@@ -8,6 +8,13 @@ import (
 
 const openAIResponsesInputTextMaxChars = 10000000
 
+// The WS bridge may still need to join a video result to the preceding turn.
+// Keep it intact until replay, even when this input contains only the result.
+func openAIResponsesOrphanCleanupCandidate(typ string) bool {
+	typ = strings.TrimSpace(typ)
+	return isCodexToolCallOutputItemType(typ) && !isCodexVideoCallItemType(typ)
+}
+
 // sanitizeOpenAIResponsesOrphanToolOutputs removes tool-output items that have
 // no matching call or item reference anywhere in the current input. Named
 // function outputs without a call ID are standalone inputs, not orphan results.
@@ -36,7 +43,8 @@ func sanitizeOpenAIResponsesOrphanToolOutputsWithPolicy(reqBody map[string]any, 
 			}
 			continue
 		}
-		if !isCodexToolCallContextItemType(itemType) {
+		// A video call cannot supply context for an unrelated function output.
+		if !isCodexToolCallContextItemType(itemType) || isCodexVideoCallItemType(itemType) {
 			continue
 		}
 		if id := strings.TrimSpace(firstNonEmptyString(item["call_id"], item["id"])); id != "" {
@@ -58,7 +66,7 @@ func sanitizeOpenAIResponsesOrphanToolOutputsWithPolicy(reqBody map[string]any, 
 			}
 		}
 		item, ok := rawItem.(map[string]any)
-		if !ok || !isCodexToolCallOutputItemType(strings.TrimSpace(firstNonEmptyString(item["type"]))) {
+		if !ok || !openAIResponsesOrphanCleanupCandidate(firstNonEmptyString(item["type"])) {
 			keep(nil)
 			continue
 		}

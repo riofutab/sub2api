@@ -24,6 +24,28 @@ import (
 
 const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
 
+// A model mapping can hide the original model's Responses requirement. Chat
+// Completions has no equivalent for video references or their replay items.
+func hasResponsesVideoInput(tools []apicompat.ResponsesTool, input json.RawMessage) bool {
+	for _, tool := range tools {
+		if tool.Type == "video_read" {
+			return true
+		}
+	}
+	items := parseRawJSONView(input)
+	if !items.IsArray() {
+		return false
+	}
+	found := false
+	items.ForEach(func(_, item gjson.Result) bool {
+		typ := item.Get("type").String()
+		found = isCodexVideoCallItemType(typ) || typ == "input_video_reference" ||
+			item.Get(`content.#(type=="input_video_reference")`).Exists()
+		return !found
+	})
+	return found
+}
+
 // forwardResponsesViaRawChatCompletions serves /v1/responses clients through an
 // upstream that only supports /v1/chat/completions.
 func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
@@ -56,12 +78,28 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	}
 	billingModel := resolveOpenAIForwardModel(account, originalModel, "")
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, body); policyErr != nil {
+		if IsReasoningEffortPolicyDenied(policyErr) {
+			writeOpenAIReasoningEffortPolicyDeniedResponse(c, policyErr)
+		}
+		return nil, policyErr
+	} else if changed {
+		body = cappedBody
+		if responsesReq.Reasoning != nil {
+			responsesReq.Reasoning.Effort = gjson.GetBytes(body, "reasoning.effort").String()
+		}
+	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
-	if openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0 {
-		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
+	videoInput := hasResponsesVideoInput(effectiveTools, responsesReq.Input)
+	if videoInput || (openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0) {
+		feature := "tool calls"
+		if videoInput {
+			feature = "video input"
+		}
+		err := fmt.Errorf("%s requires Responses for %s; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel), feature)
 		// A managed gateway can select another account. Do not commit an error or
 		// attempt a lossy Chat conversion before the existing failover loop runs.
 		// Direct/single-account callers have no selector and keep their JSON 400.
@@ -100,7 +138,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	// 国产模型默认 effort 补充：需要 mappedModel 判定，推迟到 billingModel 算出之后。
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, billingModel)
 	chatReq.Model = upstreamModel
-	if openai.GPT62ModelID(upstreamModel) != "" {
+	if openai.GPT62ModelID(upstreamModel) != "" || openai.GPT63ModelID(upstreamModel) != "" {
 		chatReq.Temperature = nil
 		chatReq.TopP = nil
 	}
