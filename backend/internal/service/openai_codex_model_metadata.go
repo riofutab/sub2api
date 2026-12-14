@@ -206,7 +206,9 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 			target = base
 		}
 		_, disabled := apiKeyCodexModelsWithoutResponsesLite[target]
-		if disabled {
+		// Astra 6.3 的内置描述默认开启 Lite，API Key 即使没有上游元数据也必须覆盖。
+		// 旧型号继续保留未声明状态，避免改变本地通配符映射的能力继承。
+		if disabled && (openai.GPT63ModelID(target) != "" || bytes.Equal(capabilities["use_responses_lite"], []byte("true"))) {
 			capabilities["use_responses_lite"] = json.RawMessage("false")
 		}
 	}
