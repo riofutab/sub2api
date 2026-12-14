@@ -214,9 +214,8 @@ func TestOpenAICodexCredits429CooldownUntil_CapsAtWindowReset(t *testing.T) {
 	require.Equal(t, now.Add(openAICodexCredits429Cooldown), openAICodexCredits429CooldownUntil(nil, now))
 }
 
-// 网关路径先走 markOpenAIOAuth429RateLimited 写内存运行时熔断，再走 handle429。
-// 积分可用时两者都只能冷却 openAICodexCredits429Cooldown，否则运行时熔断仍会挡到窗口重置。
-func TestOpenAI429FastPath_CreditsAvailableRuntimeBlockIsShort(t *testing.T) {
+// 文字额度只写模型范围，不能再触发账号级运行时熔断。积分可用时同样需要短冷却。
+func TestOpenAI429FastPath_CreditsAvailableTextBlockIsShort(t *testing.T) {
 	repo := &oauth429RateLimitRepo{}
 	rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
 	svc := &OpenAIGatewayService{rateLimitService: rateLimits}
@@ -225,17 +224,14 @@ func TestOpenAI429FastPath_CreditsAvailableRuntimeBlockIsShort(t *testing.T) {
 
 	svc.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, realCodex429HeadersWithCredits(), nil)
 
-	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
-	value, ok := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
-	require.True(t, ok)
-	blockUntil, ok := value.(time.Time)
-	require.True(t, ok)
-	require.WithinDuration(t, time.Now().Add(openAICodexCredits429Cooldown), blockUntil, 5*time.Second)
-	require.Equal(t, 1, repo.setRateLimitedCalls)
-	require.WithinDuration(t, time.Now().Add(openAICodexCredits429Cooldown), repo.lastRateLimitedUntil, 5*time.Second)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	require.Zero(t, repo.setRateLimitedCalls)
+	require.Equal(t, 1, repo.setModelRateLimitCalls)
+	require.Equal(t, openAICodexTextRateLimitKey, repo.lastModelRateLimitKey)
+	require.WithinDuration(t, time.Now().Add(openAICodexCredits429Cooldown), repo.lastModelRateLimitedUntil, 5*time.Second)
 }
 
-func TestOpenAI429FastPath_NoCreditsRuntimeBlockUntilWindowReset(t *testing.T) {
+func TestOpenAI429FastPath_NoCreditsTextBlockUntilWindowReset(t *testing.T) {
 	repo := &oauth429RateLimitRepo{}
 	rateLimits := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
 	svc := &OpenAIGatewayService{rateLimitService: rateLimits}
@@ -244,10 +240,9 @@ func TestOpenAI429FastPath_NoCreditsRuntimeBlockUntilWindowReset(t *testing.T) {
 
 	svc.handleOpenAIAccountUpstreamError(context.Background(), account, http.StatusTooManyRequests, realCodex429Headers(), nil)
 
-	value, ok := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
-	require.True(t, ok)
-	blockUntil, ok := value.(time.Time)
-	require.True(t, ok)
-	require.Greater(t, time.Until(blockUntil), 72*time.Hour)
-	require.Greater(t, time.Until(repo.lastRateLimitedUntil), 72*time.Hour)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	require.Zero(t, repo.setRateLimitedCalls)
+	require.Equal(t, 1, repo.setModelRateLimitCalls)
+	require.Equal(t, openAICodexTextRateLimitKey, repo.lastModelRateLimitKey)
+	require.Greater(t, time.Until(repo.lastModelRateLimitedUntil), 72*time.Hour)
 }
