@@ -38,6 +38,7 @@ func TestGatewayUpstreamErrorAfterKeepalive(t *testing.T) {
 		{"sanitized bad request", 400, `{"error":{"message":"invalid endpoint https://example.test/?key=synthetic&access_token=synthetic"}}`, false, false, 400, "invalid_request_error", "invalid endpoint https://example.test/?key=***&access_token=***"},
 		{"authentication", 401, rejected, false, false, 502, "upstream_error", "Upstream authentication failed, please contact administrator"},
 		{"forbidden", 403, rejected, false, false, 502, "upstream_error", "Upstream access forbidden, please contact administrator"},
+		{"request too large", 413, "<html>private upstream details</html>", false, false, 413, "request_too_large", "Request exceeds the upstream size limit"},
 		{"rate limit", 429, rejected, false, false, 429, "rate_limit_error", "Upstream rate limit exceeded, please retry later"},
 		{"overloaded", 529, rejected, false, false, 503, "overloaded_error", "Upstream service overloaded, please retry later"},
 		{"server error", 500, rejected, false, false, 502, "upstream_error", "Upstream service temporarily unavailable"},
