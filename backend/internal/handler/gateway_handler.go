@@ -210,11 +210,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	SetClaudeCodeClientContext(c, body, parsedReq)
 	isClaudeCodeClient := service.IsClaudeCodeClient(c.Request.Context())
 
-	// 版本检查：仅对 Claude Code 客户端，拒绝低于最低版本的请求
-	if !h.checkClaudeCodeVersion(c) {
-		return
-	}
-
 	// 非 haiku 模型的 Claude Code 探测（max_tokens=1，不带 system；切换模型时的模型校验、
 	// 网关模式下的配额探测）在这里本地应答。这类请求此前会被 claude_code_only 校验拒绝（503），
 	// #6838 放行后若继续上行，会被订阅账号的风控判为 429 并把账号推进冷却。haiku 探测沿用
@@ -2219,50 +2214,6 @@ func gatewayForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForw
 		return false
 	}
 	return !strings.Contains(contentType, "text/event-stream")
-}
-
-// checkClaudeCodeVersion 检查 Claude Code 客户端版本是否满足版本要求
-// 仅对已识别的 Claude Code 客户端执行，count_tokens 路径除外
-func (h *GatewayHandler) checkClaudeCodeVersion(c *gin.Context) bool {
-	ctx := c.Request.Context()
-	if !service.IsClaudeCodeClient(ctx) {
-		return true
-	}
-
-	// 排除 count_tokens 子路径
-	if strings.HasSuffix(c.Request.URL.Path, "/count_tokens") {
-		return true
-	}
-
-	minVersion, maxVersion := h.settingService.GetClaudeCodeVersionBounds(ctx)
-	if minVersion == "" && maxVersion == "" {
-		return true // 未设置，不检查
-	}
-
-	clientVersion := service.GetClaudeCodeVersion(ctx)
-	if clientVersion == "" {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error",
-			"Unable to determine Claude Code version. Please update Claude Code: npm update -g @anthropic-ai/claude-code")
-		return false
-	}
-
-	if minVersion != "" && service.CompareVersions(clientVersion, minVersion) < 0 {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error",
-			fmt.Sprintf("Your Claude Code version (%s) is below the minimum required version (%s). Please update: npm update -g @anthropic-ai/claude-code",
-				clientVersion, minVersion))
-		return false
-	}
-
-	if maxVersion != "" && service.CompareVersions(clientVersion, maxVersion) > 0 {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error",
-			fmt.Sprintf("Your Claude Code version (%s) exceeds the maximum allowed version (%s). "+
-				"Please downgrade: npm install -g @anthropic-ai/claude-code@%s && "+
-				"set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 to prevent auto-upgrade",
-				clientVersion, maxVersion, maxVersion))
-		return false
-	}
-
-	return true
 }
 
 // errorResponse 返回Claude API格式的错误响应

@@ -26,6 +26,10 @@ func newGatewayRoutesTestRouter(platform ...string) *gin.Engine {
 }
 
 func newGatewayRoutesTestRouterWithConfig(cfg *config.Config, platform ...string) *gin.Engine {
+	return newGatewayRoutesTestRouterWithSettings(cfg, nil, platform...)
+}
+
+func newGatewayRoutesTestRouterWithSettings(cfg *config.Config, settings *service.SettingService, platform ...string) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 
@@ -51,7 +55,7 @@ func newGatewayRoutesTestRouterWithConfig(cfg *config.Config, platform ...string
 		nil,
 		nil,
 		nil,
-		nil,
+		settings,
 		nil,
 		cfg,
 	)
