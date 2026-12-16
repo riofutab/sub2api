@@ -179,6 +179,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
+		if rejection := s.anthropicFastRejection(ctx, c, account, resp.StatusCode, resp.Header, respBody); rejection != nil {
+			return nil, rejection
+		}
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false
 		if s.rateLimitService != nil {

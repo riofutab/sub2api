@@ -287,7 +287,8 @@ func (s *FailoverState) HandleFailoverError(
 		return FailoverCanceled
 	}
 	s.LastFailoverErr = failoverErr
-	if failoverErr == nil {
+	// Fast entitlement failures never switch accounts or change sticky billing.
+	if failoverErr == nil || failoverErr.IsAnthropicFastCreditsRequired() {
 		return FailoverExhausted
 	}
 
