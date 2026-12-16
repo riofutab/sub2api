@@ -877,6 +877,22 @@ func isClaudeCodexModel(modelID string) bool {
 	return detected && platform == PlatformAnthropic
 }
 
+// A provider prefix alone doesn't establish that a mapped model accepts images.
+func isClaudeImageInputModel(modelID string) bool {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	id = strings.TrimPrefix(id, "models/")
+	if provider, model, ok := strings.Cut(id, "/"); ok && (provider == "anthropic" || provider == "claude") {
+		id = strings.TrimPrefix(model, "models/")
+	}
+	for _, prefix := range bedrockCrossRegionPrefixes {
+		if strings.HasPrefix(id, prefix) {
+			id = strings.TrimPrefix(id, prefix)
+			break
+		}
+	}
+	return strings.HasPrefix(id, "claude-") || strings.HasPrefix(id, "anthropic.claude-")
+}
+
 func claudeCodexDisplayName(modelID string) string {
 	normalized := strings.ToLower(codexProviderQualifiedModelID(modelID))
 	normalized = strings.TrimPrefix(normalized, "anthropic.")
@@ -1215,7 +1231,8 @@ func groupCodexModelSupportsImageInput(
 		}
 	}
 	switch platform {
-	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode:
+	case PlatformOpenAI, PlatformGrok, PlatformDeepseek, PlatformOpenCodeGo, PlatformCommandCode,
+		PlatformAnthropic:
 	default:
 		return false
 	}
@@ -1423,6 +1440,21 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		}
 		canonical := xai.ResolveGrokTextResponsesModelID(upstreamModel)
 		return isGrokCodexImageInputModel(canonical)
+	case PlatformAnthropic:
+		// Anthropic platform accounts serve Claude models and, through
+		// Anthropic-compatible hosts, third-party models. Explicit account
+		// declarations and synced upstream metadata stay authoritative; the
+		// model name is only a fallback, because Claude 3 and later accept
+		// image input while a non-Claude name must keep the text-only default.
+		if accountDeclaresImageInputModel(account, upstreamModel) {
+			return true
+		}
+		if metadata, ok := account.GetUpstreamModelMetadata(upstreamModel); ok {
+			if modalities := normalizeCodexInputModalities(metadata.InputModalities); len(modalities) > 0 {
+				return stringSliceContains(modalities, "image")
+			}
+		}
+		return isClaudeImageInputModel(upstreamModel)
 	default:
 		return false
 	}
