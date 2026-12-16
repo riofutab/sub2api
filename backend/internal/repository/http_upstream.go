@@ -313,6 +313,13 @@ func (s *httpUpstreamService) upstreamDrainTimeout() time.Duration {
 // doUpstreamRequest owns cancellation for one attempt, without cancelling the
 // caller's context (which may be detached for billing or reused for retries).
 func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...time.Duration) (*http.Response, error) {
+	// 客户端可能在构建请求或准备连接期间断开。只有已经发出的请求才需要等待用量。
+	if service.NonStreamDisconnectDrainFromContext(req.Context()).ClientDisconnected() {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, context.Canceled
+	}
 	var drainTimeout time.Duration
 	if len(drainTimeouts) > 0 {
 		drainTimeout = drainTimeouts[0]

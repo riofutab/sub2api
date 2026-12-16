@@ -596,6 +596,14 @@ func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Cont
 	if ctx == nil {
 		return context.Background(), func() {}
 	}
+	// Chat Completions 和 Responses 即使客户端请求非流式也会强制上游使用 SSE。
+	// 仅入口明确要求断连等待时覆盖上游默认策略，已取消的请求不再启动新尝试。
+	if drain := NonStreamDisconnectDrainFromContext(ctx); drain != nil {
+		if ctx.Err() != nil {
+			return ctx, func() {}
+		}
+		return pkghttputil.DetachUpstreamContext(ctx, drain.Timeout), func() {}
+	}
 	if !stream {
 		return ctx, func() {}
 	}

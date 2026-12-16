@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,4 +65,24 @@ func TestHTTPUpstreamDrainPreservesLateTerminalUsage(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.True(t, strings.Contains(string(body), "output_tokens\":7") && strings.Contains(string(body), "message_stop"))
+}
+
+type unexpectedDrainTransport struct{ t *testing.T }
+
+func (rt unexpectedDrainTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	rt.t.Fatal("a disconnected non-stream client must not start a new upstream attempt")
+	return nil, context.Canceled
+}
+
+func TestHTTPUpstreamNonStreamDrainSkipsAttemptIfClientLeftDuringBuild(t *testing.T) {
+	clientCtx, cancel := context.WithCancel(context.Background())
+	ctx, drain := service.WithNonStreamDisconnectDrain(clientCtx, time.Minute)
+	defer drain.Stop()
+	req, err := http.NewRequestWithContext(pkghttputil.DetachUpstreamContext(ctx, drain.Timeout), http.MethodPost, "https://example.com", strings.NewReader("{}"))
+	require.NoError(t, err)
+	cancel()
+	require.NoError(t, req.Context().Err(), "the prepared request is already detached")
+	resp, err := doUpstreamRequest(&http.Client{Transport: unexpectedDrainTransport{t}}, req)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, resp)
 }

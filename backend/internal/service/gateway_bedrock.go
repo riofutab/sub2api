@@ -216,6 +216,12 @@ func (s *GatewayService) executeBedrockUpstream(
 			return nil, err
 		}
 
+		// 保留原有的签名、退避及流式取消语义，仅为非流式请求的 HTTP 传输设置断连等待。
+		if !stream && NonStreamDisconnectDrainFromContext(ctx) != nil {
+			upstreamCtx, release := detachStreamUpstreamContext(ctx, false)
+			upstreamReq = upstreamReq.WithContext(upstreamCtx)
+			release()
+		}
 		resp, err = s.doUpstreamWithClientKeepalive(c, stream, upstreamReq, proxyURL, account, nil)
 		if err != nil {
 			if resp != nil && resp.Body != nil {
