@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -142,6 +143,10 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	}
 
 	injectedBody = ensureGeminiFunctionCallThoughtSignatures(injectedBody)
+	// Some Gemini clients (e.g. go-genai based ones) drop functionCall.id /
+	// functionResponse.id when replaying history. Antigravity forwards Claude
+	// models to Anthropic, which requires tool_use.id, so fill them in (#9481).
+	injectedBody = ensureGeminiFunctionCallIDs(injectedBody)
 
 	// 模型经过映射改写（例如裸模型 gemini-4-argon → 带档位后缀 gemini-4-argon-low）时，
 	// 按目标模型能力归一化 thinkingConfig，避免透传冲突/不支持的 thinkingLevel（如 MINIMAL）。
@@ -605,4 +610,84 @@ func filterEmptyPartsFromGeminiRequest(body []byte) ([]byte, error) {
 
 	payload["contents"] = filtered
 	return json.Marshal(payload)
+}
+
+// ensureGeminiFunctionCallIDs fills missing functionCall.id values and gives the
+// matching id-less functionResponse the same id. Responses are paired with the
+// calls of the most recent model turn by name, in FIFO order, so parallel calls
+// to the same tool stay distinct. IDs are derived from the part position, which
+// keeps them stable across turns. Existing ids are left untouched.
+func ensureGeminiFunctionCallIDs(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"functionCall"`)) {
+		return body
+	}
+
+	var payload map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber() // Tool arguments may contain integer IDs larger than 2^53.
+	if err := decoder.Decode(&payload); err != nil || !json.Valid(body) {
+		return body
+	}
+	contentsAny, ok := payload["contents"].([]any)
+	if !ok || len(contentsAny) == 0 {
+		return body
+	}
+
+	modified := false
+	pending := map[string][]string{}
+	for ci, c := range contentsAny {
+		cm, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		partsAny, ok := cm["parts"].([]any)
+		if !ok {
+			continue
+		}
+		if role, _ := cm["role"].(string); role == "model" {
+			// Only calls from the latest model turn can still be answered.
+			pending = map[string][]string{}
+		}
+		for pi, p := range partsAny {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if fc, ok := pm["functionCall"].(map[string]any); ok {
+				name, _ := fc["name"].(string)
+				id, _ := fc["id"].(string)
+				if strings.TrimSpace(id) == "" {
+					id = fmt.Sprintf("call_%d_%d", ci, pi)
+					fc["id"] = id
+					modified = true
+				}
+				pending[name] = append(pending[name], id)
+				continue
+			}
+			if fr, ok := pm["functionResponse"].(map[string]any); ok {
+				name, _ := fr["name"].(string)
+				if id, _ := fr["id"].(string); strings.TrimSpace(id) != "" {
+					queue := pending[name]
+					if idx := slices.Index(queue, id); idx >= 0 {
+						pending[name] = slices.Delete(queue, idx, idx+1)
+					}
+					continue
+				}
+				if queue := pending[name]; len(queue) > 0 {
+					fr["id"] = queue[0]
+					pending[name] = queue[1:]
+					modified = true
+				}
+			}
+		}
+	}
+
+	if !modified {
+		return body
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return out
 }
