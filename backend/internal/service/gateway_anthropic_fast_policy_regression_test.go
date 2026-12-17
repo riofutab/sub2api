@@ -234,19 +234,19 @@ func TestAnthropicFastPolicyMultilineBetaForward(t *testing.T) {
 	}
 }
 
-func TestAnthropicFastPolicyCountTokensVertexKeepsLaterModelDecision(t *testing.T) {
+func TestAnthropicFastPolicyCountTokensVertexRejectsBeforeEgress(t *testing.T) {
 	const client = "claude-sonnet-4-5"
 	provider := claude.NormalizeModelID(client)
 	require.NotEqual(t, client, provider)
 	for _, beta := range []string{claude.BetaFastMode, claude.BetaContext1M} {
 		for _, tc := range []struct {
 			name, model, action string
-			blocked, filtered   bool
+			blocked             bool
 		}{
-			{"client block", client, BetaPolicyActionBlock, true, false},
-			{"later block", provider, BetaPolicyActionBlock, true, false},
-			{"later filter", provider, BetaPolicyActionFilter, false, true},
-			{"client filter does not overwrite later decision", client, BetaPolicyActionFilter, false, false},
+			{"client block", client, BetaPolicyActionBlock, true},
+			{"provider block", provider, BetaPolicyActionBlock, false},
+			{"provider filter", provider, BetaPolicyActionFilter, false},
+			{"client filter", client, BetaPolicyActionFilter, false},
 		} {
 			t.Run(beta+"/"+tc.name, func(t *testing.T) {
 				rule := BetaPolicyRule{BetaToken: beta, Action: tc.action, Scope: BetaPolicyScopeAll, ModelWhitelist: []string{tc.model}}
@@ -268,13 +268,8 @@ func TestAnthropicFastPolicyCountTokensVertexKeepsLaterModelDecision(t *testing.
 					return
 				}
 				require.NoError(t, err)
-				require.Equal(t, 1, upstream.calls)
-				require.Equal(t, provider, gjson.GetBytes(upstream.lastBody, "model").String())
-				if beta == claude.BetaFastMode {
-					require.Equal(t, !tc.filtered, gjson.GetBytes(upstream.lastBody, "speed").Exists())
-				} else {
-					require.Equal(t, !tc.filtered, containsBetaToken(anthropicBetaHeader(upstream.lastReq.Header), beta))
-				}
+				require.Equal(t, http.StatusNotFound, c.Writer.Status())
+				require.Zero(t, upstream.calls, "Vertex count_tokens must never send Google credentials to Anthropic")
 			})
 		}
 	}

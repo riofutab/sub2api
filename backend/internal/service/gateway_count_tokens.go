@@ -54,10 +54,14 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			s.countTokensError(c, http.StatusBadRequest, "invalid_request_error", policy.blockErr.Message)
 			return policy.blockErr
 		}
-		// Vertex keeps its later provider-model policy decision independent.
-		if account.Type != AccountTypeServiceAccount {
-			ctx = withBetaPolicy(ctx, account, policy)
-		}
+		ctx = withBetaPolicy(ctx, account, policy)
+	}
+
+	// Vertex 没有 count_tokens 请求构造器。完成本地校验后直接拒绝，
+	// 避免把 Google 凭据发往 Anthropic 的默认端点。
+	if account.IsVertexServiceAccount() && (account.Platform == PlatformAnthropic || account.Platform == PlatformGemini) {
+		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported for this platform")
+		return nil
 	}
 
 	if account != nil && account.IsAnthropicAPIKeyPassthroughEnabled() {

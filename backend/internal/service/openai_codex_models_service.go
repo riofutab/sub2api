@@ -877,22 +877,6 @@ func isClaudeCodexModel(modelID string) bool {
 	return detected && platform == PlatformAnthropic
 }
 
-// A provider prefix alone doesn't establish that a mapped model accepts images.
-func isClaudeImageInputModel(modelID string) bool {
-	id := strings.ToLower(strings.TrimSpace(modelID))
-	id = strings.TrimPrefix(id, "models/")
-	if provider, model, ok := strings.Cut(id, "/"); ok && (provider == "anthropic" || provider == "claude") {
-		id = strings.TrimPrefix(model, "models/")
-	}
-	for _, prefix := range bedrockCrossRegionPrefixes {
-		if strings.HasPrefix(id, prefix) {
-			id = strings.TrimPrefix(id, prefix)
-			break
-		}
-	}
-	return strings.HasPrefix(id, "claude-") || strings.HasPrefix(id, "anthropic.claude-")
-}
-
 func claudeCodexDisplayName(modelID string) string {
 	normalized := strings.ToLower(codexProviderQualifiedModelID(modelID))
 	normalized = strings.TrimPrefix(normalized, "anthropic.")
@@ -1390,6 +1374,33 @@ func accountDeclaresImageInputModel(account *Account, upstreamModel string) bool
 	return false
 }
 
+// isClaudeCodexImageInputFallbackModel reports whether a mapped upstream model
+// name is an actual Claude model, rather than merely being routed through a
+// provider-qualified Anthropic-compatible endpoint. Account declarations and
+// synced metadata are checked before this fallback.
+func isClaudeCodexImageInputFallbackModel(modelID string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(modelID))
+	for {
+		previous := normalized
+		for _, prefix := range []string{"models/", "anthropic/", "claude/", "anthropic."} {
+			if strings.HasPrefix(normalized, prefix) {
+				normalized = normalized[len(prefix):]
+				break
+			}
+		}
+		for _, prefix := range bedrockCrossRegionPrefixes {
+			if strings.HasPrefix(normalized, prefix) {
+				normalized = normalized[len(prefix):]
+				break
+			}
+		}
+		if normalized == previous {
+			break
+		}
+	}
+	return strings.HasPrefix(normalized, "claude-")
+}
+
 func accountCodexModelSupportsImageInput(account *Account, upstreamModel string) bool {
 	if account == nil {
 		return false
@@ -1454,7 +1465,7 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 				return stringSliceContains(modalities, "image")
 			}
 		}
-		return isClaudeImageInputModel(upstreamModel)
+		return isClaudeCodexImageInputFallbackModel(upstreamModel)
 	default:
 		return false
 	}

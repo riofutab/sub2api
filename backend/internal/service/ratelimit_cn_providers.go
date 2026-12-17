@@ -432,7 +432,12 @@ func (s *RateLimitService) applyCNProviderReactive429(
 		s.handleCNProviderInsufficientBalance(ctx, account, extractUpstreamErrorMessage(responseBody))
 		return true
 	}
-	// 2) 只有响应体明确表示窗口额度耗尽，或用量快照显示窗口接近耗尽时，才冷却到
+	// 2) 智谱 Coding Plan 额度耗尽（1308/1310）文案自带重置时刻：直接冷却到该时刻，
+	// 解析失败或写库失败时回退到下面的快照冷却。
+	if s.cooldownZhipuQuotaToStatedReset(ctx, account, responseBody) {
+		return true
+	}
+	// 3) 只有响应体明确表示窗口额度耗尽，或用量快照显示窗口接近耗尽时，才冷却到
 	// 5h/weekly reset。动态分配、并发和频率限制也可能返回 429；这些错误不能因为
 	// 快照中存在一个未来 reset 时间就被冷却近几小时。
 	if account.IsCodingPlan() {

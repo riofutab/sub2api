@@ -52,7 +52,7 @@ func selectOpenAICodexClientVersion(values map[string]string) (string, string) {
 	if manual := NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersion]); manual != "" {
 		return manual, "manual"
 	}
-	if synced := NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersionSynced]); synced != "" {
+	if synced := NormalizeCodexClientVersion(values[SettingKeyOpenAICodexClientVersionSynced]); synced != "" && CompareVersions(synced, codexCLIVersion) >= 0 {
 		return synced, "synced"
 	}
 	return codexCLIVersion, "builtin"

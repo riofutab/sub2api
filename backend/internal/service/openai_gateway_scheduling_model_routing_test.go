@@ -51,7 +51,7 @@ func TestOpenAISelectAccountWithLoadAwareness_HonorsModelRouting(t *testing.T) {
 	t.Parallel()
 
 	svc, ctx, groupID := openAIModelRoutingTestService(t, map[string][]int64{"gpt-x": {2}})
-	res, err := svc.selectAccountWithLoadAwareness(ctx, &groupID, PlatformOpenAI, "", "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, false)
+	res, err := svc.selectAccountWithLoadAwareness(ctx, &groupID, PlatformOpenAI, "", "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, false, OpenAIUpstreamTransportAny)
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	require.NotNil(t, res.Account)
@@ -82,7 +82,7 @@ func TestOpenAISelectAccountWithLoadAwareness_RoutingUsesPublicAlias(t *testing.
 	// use the public alias so the premium route stays isolated.
 	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, "gpt-x-full")
 
-	res, err := svc.selectAccountWithLoadAwareness(ctx, &groupID, PlatformOpenAI, "", "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, false)
+	res, err := svc.selectAccountWithLoadAwareness(ctx, &groupID, PlatformOpenAI, "", "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, false, OpenAIUpstreamTransportAny)
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	require.NotNil(t, res.Account)
@@ -94,7 +94,7 @@ func TestOpenAISelectAccountWithLoadAwareness_FallsBackWhenRouteUnavailable(t *t
 	t.Parallel()
 
 	svc, ctx, groupID := openAIModelRoutingTestService(t, map[string][]int64{"gpt-x": {999}})
-	res, err := svc.selectAccountWithLoadAwareness(ctx, &groupID, PlatformOpenAI, "", "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, false)
+	res, err := svc.selectAccountWithLoadAwareness(ctx, &groupID, PlatformOpenAI, "", "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, false, OpenAIUpstreamTransportAny)
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	require.NotNil(t, res.Account)
