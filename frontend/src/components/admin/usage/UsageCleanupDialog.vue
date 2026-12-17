@@ -1,18 +1,18 @@
 <template>
   <BaseDialog :show="show" :title="t('admin.usage.cleanup.title')" width="wide" @close="handleClose">
     <div class="space-y-4">
+      <p v-if="canCreate" class="break-words text-sm text-gray-700 dark:text-gray-200">{{ cleanupScope }}</p>
       <UsageFilters
+        v-if="canCreate"
         v-model="localFilters"
-        v-model:startDate="localStartDate"
-        v-model:endDate="localEndDate"
+        :model-options="cleanupModelOptions"
         mode="cleanup"
         :exporting="false"
         :show-actions="false"
-        @change="noop"
       />
 
       <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-        {{ t('admin.usage.cleanup.warning') }}
+        {{ canCreate ? t('admin.usage.cleanup.warning') : t('admin.usage.cleanup.requiresDateRange') }}
       </div>
 
       <div class="rounded-xl border border-gray-200 p-4 dark:border-dark-700">
@@ -86,9 +86,9 @@
     <template #footer>
       <div class="flex justify-end gap-3">
         <button type="button" class="btn btn-secondary" @click="handleClose">
-          {{ t('common.cancel') }}
+          {{ canCreate ? t('common.cancel') : t('common.close') }}
         </button>
-        <button type="button" class="btn btn-danger" :disabled="submitting" @click="openConfirm">
+        <button v-if="canCreate" type="button" class="btn btn-danger" :disabled="submitting" @click="confirmVisible = true">
           {{ submitting ? t('admin.usage.cleanup.submitting') : t('admin.usage.cleanup.submit') }}
         </button>
       </div>
@@ -96,6 +96,7 @@
   </BaseDialog>
 
   <ConfirmDialog
+    v-if="canCreate"
     :show="confirmVisible"
     :title="t('admin.usage.cleanup.confirmTitle')"
     :message="t('admin.usage.cleanup.confirmMessage')"
@@ -103,7 +104,9 @@
     danger
     @confirm="submitCleanup"
     @cancel="confirmVisible = false"
-  />
+  >
+    <p class="break-words text-sm text-gray-700 dark:text-gray-200">{{ cleanupScope }}</p>
+  </ConfirmDialog>
 
   <ConfirmDialog
     :show="cancelConfirmVisible"
@@ -117,7 +120,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onUnmounted } from 'vue'
+import { computed, ref, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -126,11 +129,13 @@ import Pagination from '@/components/common/Pagination.vue'
 import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import { adminUsageAPI } from '@/api/admin/usage'
 import type { AdminUsageQueryParams, UsageCleanupTask, CreateUsageCleanupTaskRequest } from '@/api/admin/usage'
-import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
+import { requestTypeLabelKey } from '@/utils/errorBadges'
+import { requestTypeToLegacyStream, resolveUsageRequestType } from '@/utils/usageRequestType'
 
 interface Props {
   show: boolean
   filters: AdminUsageQueryParams
+  modelOptions?: string[]
   startDate: string
   endDate: string
 }
@@ -141,9 +146,13 @@ const emit = defineEmits(['close'])
 const { t } = useI18n()
 const appStore = useAppStore()
 
+const canCreate = computed(() => Boolean(props.startDate && props.endDate))
 const localFilters = ref<Partial<CreateUsageCleanupTaskRequest>>({})
-const localStartDate = ref('')
-const localEndDate = ref('')
+const cleanupModelOptions = computed(() => {
+  const options = props.modelOptions ?? []
+  const model = localFilters.value.model
+  return model && !options.includes(model) ? [model, ...options] : options
+})
 
 const tasks = ref<UsageCleanupTask[]>([])
 const tasksLoading = ref(false)
@@ -158,14 +167,8 @@ const cancelTarget = ref<UsageCleanupTask | null>(null)
 let pollTimer: number | null = null
 let taskRequestId = 0
 
-const noop = () => {}
-
 const resetFilters = () => {
-  localStartDate.value = props.startDate
-  localEndDate.value = props.endDate
   localFilters.value = {
-    start_date: props.startDate,
-    end_date: props.endDate,
     user_id: props.filters.user_id,
     api_key_id: props.filters.api_key_id,
     account_id: props.filters.account_id,
@@ -286,10 +289,6 @@ const handleTaskPageSizeChange = (size: number) => {
   loadTasks()
 }
 
-const openConfirm = () => {
-  confirmVisible.value = true
-}
-
 const canCancel = (task: UsageCleanupTask) => {
   return task.status === 'pending' || task.status === 'running'
 }
@@ -299,15 +298,12 @@ const openCancelConfirm = (task: UsageCleanupTask) => {
   cancelConfirmVisible.value = true
 }
 
-const buildPayload = (): CreateUsageCleanupTaskRequest | null => {
-  if (!localStartDate.value || !localEndDate.value) {
-    appStore.showError(t('admin.usage.cleanup.missingRange'))
-    return null
-  }
+const cleanupPayload = computed<CreateUsageCleanupTaskRequest | null>(() => {
+  if (!canCreate.value) return null
 
   const payload: CreateUsageCleanupTaskRequest = {
-    start_date: localStartDate.value,
-    end_date: localEndDate.value,
+    start_date: props.startDate,
+    end_date: props.endDate,
     timezone: getUserTimezone()
   }
 
@@ -340,11 +336,29 @@ const buildPayload = (): CreateUsageCleanupTaskRequest | null => {
   }
 
   return payload
-}
+})
+
+const cleanupScope = computed(() => {
+  const payload = cleanupPayload.value
+  if (!payload) return t('admin.usage.cleanup.missingRange')
+  const hasRequestType = payload.request_type != null || payload.stream != null
+  const billingTypes = [t('admin.usage.billingTypeBalance'), t('admin.usage.billingTypeSubscription')]
+  return [
+    `${t('admin.usage.cleanup.range')}: ${payload.start_date} – ${payload.end_date} (${payload.timezone})`,
+    `${t('usage.model')}: ${payload.model?.trim() || t('admin.usage.allModels')}`,
+    payload.user_id && `${t('admin.usage.userFilter')} #${payload.user_id}`,
+    payload.api_key_id && `${t('usage.apiKeyFilter')} #${payload.api_key_id}`,
+    payload.account_id && `${t('admin.usage.account')} #${payload.account_id}`,
+    payload.group_id && `${t('admin.usage.group')} #${payload.group_id}`,
+    hasRequestType && `${t('usage.type')}: ${t(requestTypeLabelKey(resolveUsageRequestType(payload)))}`,
+    payload.billing_type != null && `${t('admin.usage.billingType')}: ${billingTypes[payload.billing_type] ?? payload.billing_type}`
+  ].filter(Boolean).join(' · ')
+})
 
 const submitCleanup = async () => {
-  const payload = buildPayload()
+  const payload = cleanupPayload.value
   if (!payload) {
+    appStore.showError(t('admin.usage.cleanup.missingRange'))
     confirmVisible.value = false
     return
   }
@@ -383,6 +397,10 @@ const cancelTask = async () => {
   }
 }
 
+watch([() => props.startDate, () => props.endDate], () => {
+  confirmVisible.value = false
+})
+
 watch(
   () => props.show,
   (show) => {
@@ -391,6 +409,8 @@ watch(
       loadTasks()
       startPolling()
     } else {
+      confirmVisible.value = false
+      cancelConfirmVisible.value = false
       taskRequestId++
       stopPolling()
     }

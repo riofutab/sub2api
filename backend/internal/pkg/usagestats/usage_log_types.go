@@ -291,6 +291,10 @@ type UsageLogFilters struct {
 	// SkipTotal 跳过 COUNT(*)，total 只表示"是否还有下一页"的估计值；优先于 ExactTotal。
 	// 供导出等已从第一页拿到总数的逐页拉取场景使用。
 	SkipTotal bool
+	// Rolling24h selects exact trend boundaries, never the legacy calendar aggregates.
+	Rolling24h bool `json:"-"`
+	// RollingHourlyFresh is set only after DashboardService checks the watermark.
+	RollingHourlyFresh bool `json:"-"`
 }
 
 // UsageStats represents usage statistics
