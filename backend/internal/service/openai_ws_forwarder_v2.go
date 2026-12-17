@@ -364,7 +364,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
-	var firstTokenMs *int
+	startsTTFT := openAIWSFirstTokenEventFunc(s.openAITTFTMode(ctx))
+	var firstTokenMs, scheduleFirstTokenMs *int
 	responseID := ""
 	var finalResponse []byte
 	wroteDownstream := false
@@ -432,6 +433,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			ResponseHeaders:               lease.HandshakeHeaders(),
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
+			wsScheduleFirstTokenMs:        scheduleFirstTokenMs,
 			ClientDisconnect:              clientDisconnected,
 		}
 	}
@@ -633,7 +635,11 @@ readLoop:
 		if isTerminalEvent {
 			terminalEventCount++
 		}
-		if firstTokenMs == nil && isTokenEvent {
+		if scheduleFirstTokenMs == nil && isTokenEvent {
+			ms := int(time.Since(startTime).Milliseconds())
+			scheduleFirstTokenMs = &ms
+		}
+		if firstTokenMs == nil && startsTTFT(eventType, message) {
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
 		}
@@ -743,7 +749,7 @@ readLoop:
 		if reqStream {
 			// 在首个 token 前先缓冲事件（如 response.created），
 			// 以便上游早期断连时仍可安全回退到 HTTP，不给下游发送半截流。
-			shouldBuffer := firstTokenMs == nil && !isTokenEvent && !isTerminalEvent
+			shouldBuffer := tokenEventCount == 0 && !isTerminalEvent
 			if shouldBuffer {
 				buffered := make([]byte, len(message))
 				copy(buffered, message)

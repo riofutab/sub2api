@@ -91,6 +91,7 @@ func TestResponsesVideoReadClientReplay(t *testing.T) {
 
 				// Stateless clients replay each returned call and its matching output.
 				history := []string{message}
+				var developerPrefix string
 				for turn, step := range []struct{ expected, reply string }{
 					{metadataCall, metadataOutput},
 					{readCall, readOutput},
@@ -107,7 +108,18 @@ func TestResponsesVideoReadClientReplay(t *testing.T) {
 					require.Len(t, bodies, turn+1)
 					require.Equal(t, endpoint, urls[turn])
 					require.JSONEq(t, tools, gjson.GetBytes(bodies[turn], "tools").Raw)
-					require.JSONEq(t, input, gjson.GetBytes(bodies[turn], "input").Raw)
+					expected := input
+					if accountType == service.AccountTypeOAuth && !passthrough {
+						// A full Astra replay carries one stable developer prefix before the client history.
+						first := gjson.GetBytes(bodies[turn], "input.0")
+						require.Equal(t, "developer", first.Get("role").String())
+						require.NotEmpty(t, first.Get("content.0.text").String())
+						if turn == 0 {
+							developerPrefix = first.Raw
+						}
+						expected = "[" + developerPrefix + "," + input[1:]
+					}
+					require.JSONEq(t, expected, gjson.GetBytes(bodies[turn], "input").Raw)
 					item := gjson.GetBytes(rec.Body.Bytes(), "output.0").Raw
 					require.JSONEq(t, step.expected, item)
 					if step.reply != "" {

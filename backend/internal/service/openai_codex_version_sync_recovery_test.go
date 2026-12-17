@@ -228,7 +228,8 @@ func TestCodexSyncSettingsReadErrorDoesNotOverwriteVersion(t *testing.T) {
 func TestCodexSyncStatusSourceAndDisabledProjection(t *testing.T) {
 	for _, tt := range []struct{ manual, synced, want, source string }{
 		{"0.159.0", "0.160.0", "0.159.0", "manual"},
-		{"", "0.160.0", "0.160.0", "synced"},
+		{"", "0.180.0", "0.180.0", "synced"},
+		{"", "0.160.0", codexCLIVersion, "builtin"},
 		{"invalid", "invalid", codexCLIVersion, "builtin"},
 	} {
 		t.Run(tt.source, func(t *testing.T) {
