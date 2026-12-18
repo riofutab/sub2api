@@ -39,13 +39,14 @@ func adaptThinkingToClaude55(body []byte, model string) []byte {
 // model families retain the existing validation behavior. Invalid JSON and
 // rewrite failures are handled fail-safe.
 func NormalizeClaude55LegacyThinking(body []byte, model string) ([]byte, bool) {
-	if !(claude.IsOpus55(model) || claude.IsSonnet55(model)) {
+	if !claude.IsOpus55(model) && !claude.IsSonnet55(model) {
 		return body, false
 	}
 	thinking := gjson.GetBytes(body, "thinking")
 	thinkingType := thinking.Get("type").String()
 	hasBudget := thinking.Get("budget_tokens").Exists()
-	if (thinkingType != "enabled" && !(thinkingType == "adaptive" && hasBudget)) || !gjson.ValidBytes(body) {
+	legacy := thinkingType == "enabled" || (thinkingType == "adaptive" && hasBudget)
+	if !legacy || !gjson.ValidBytes(body) {
 		return body, false
 	}
 

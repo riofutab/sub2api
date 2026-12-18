@@ -91,8 +91,8 @@ func thinkingBlockFingerprint(block gjson.Result) string {
 	// Including the text lets a client restore the original signed content.
 	h := sha256.New()
 	fmt.Fprintf(h, "%d:", len(signature.Str))
-	h.Write([]byte(signature.Str))
-	h.Write([]byte(thought.Str))
+	_, _ = h.Write([]byte(signature.Str))
+	_, _ = h.Write([]byte(thought.Str))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
