@@ -934,6 +934,13 @@ func TestResolveAccountStatsCost_CompositeUsesResolvedTargetPlatform(t *testing.
 	require.NotNil(t, result)
 	// openai 条目命中：100*0.01 = 1.0（composite 平台不匹配任何条目时为 nil）
 	require.InDelta(t, 1.0, *result, 1e-12)
+
+	log := &UsageLog{}
+	applyAccountStatsCostWithTurns(ctx, log, cs, nil, 1, 10, "gpt-5.6-sol", "",
+		UsageTokens{InputTokens: 100}, []OpenAIUsage{{InputTokens: 40}, {InputTokens: 60}},
+		999, time.Time{}, true, 1)
+	require.NotNil(t, log.AccountStatsCost)
+	require.InDelta(t, *result, *log.AccountStatsCost, 1e-12)
 }
 
 func TestResolveAccountStatsCost_ApplyPricingToAccountStats_UsesTotalCost(t *testing.T) {

@@ -14,12 +14,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
+	if openaivideo.File(ctx) != nil {
+		return s.forwardOpenAICodexVideoRead(ctx, c, account, body)
+	}
 	// HTTP Responses has stricter call_id requirements than native WS.
 	if GetOpenAIClientTransport(c) != OpenAIClientTransportWS {
 		repaired, _, err := sanitizeStrictHTTPResponsesBody(body)

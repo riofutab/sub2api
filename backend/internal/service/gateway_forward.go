@@ -125,19 +125,34 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	if parsed == nil {
 		return nil, fmt.Errorf("parse request: empty request")
 	}
-	// API-key mappings and OAuth native IDs are resolved before mimicry.
-	validationModel := parsed.Model
-	if account != nil {
-		if account.IsBedrock() {
-			if resolved, ok := ResolveBedrockModelID(account, validationModel); ok {
-				validationModel = resolved
-			}
-		} else if account.Type == AccountTypeAPIKey {
-			validationModel = account.GetMappedModel(validationModel)
-		}
+	// Claude Code 客户端判定：UA 匹配 claude-cli/* 且携带 metadata.user_id。
+	// 真正的 Claude Code 客户端自带完整的 system prompt、cache_control 断点和 header，
+	// 不需要代理做任何 body 级别的 mimicry；强行替换反而会破坏客户端的缓存策略
+	// （长 system prompt 被替换为 ~45 tokens 的短 prompt，低于 Anthropic 1024 token
+	// 最低缓存门槛，导致系统级缓存失效）。
+	//
+	// 对于非 Claude Code 的第三方客户端（opencode 等），仍然走完整 mimicry。
+	var clientUserAgent string
+	if c != nil && c.Request != nil {
+		clientUserAgent = c.GetHeader("User-Agent")
 	}
+	isClaudeCode := IsClaudeCodeClient(ctx) || isClaudeCodeClient(clientUserAgent, parsed.MetadataUserID)
+
+	// 补充判定：上游 API 网关（如 new-api）转发真实 Claude Code 流量时，
+	// UA 会变成 Go-http-client 但 body 保留了完整的 Claude Code 特征
+	// （billing attribution block + metadata.user_id）。此时如果仍走 mimicry
+	// 重写 system prompt，会破坏 Anthropic prompt cache 的前缀匹配——
+	// 导致 messages 级缓存永远 miss、cache_creation 每轮全量重写。
+	// 通过检查 body 中的 billing attribution block 来识别被代理的真实 CC 流量。
+	if account != nil && account.IsOAuth() && !isClaudeCode && parsed.MetadataUserID != "" {
+		isClaudeCode = systemHasBillingAttributionBlock(parsed.Body.Bytes())
+	}
+
+	shouldMimicClaudeCode := account != nil && account.IsOAuth() && !isClaudeCode
+
+	mappedModel, mappingSource := resolveAnthropicMessagesModel(account, parsed.Model, shouldMimicClaudeCode)
 	if account != nil && account.Platform == PlatformAnthropic {
-		if err := validateClaude55Request(parsed.Body.Bytes(), validationModel); err != nil {
+		if err := s.prepareClaude55Request(account, parsed, mappedModel); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": err.Error()}})
 			return nil, err
 		}
@@ -174,12 +189,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	if account != nil && account.IsAnthropicAPIKeyPassthroughEnabled() {
 		passthroughBody := parsed.Body.Bytes()
 		passthroughModel := parsed.Model
-		if passthroughModel != "" {
-			if mappedModel := account.GetMappedModel(passthroughModel); mappedModel != passthroughModel {
-				passthroughBody = s.replaceModelInBody(passthroughBody, mappedModel)
-				logger.LegacyPrintf("service.gateway", "Passthrough model mapping: %s -> %s (account: %s)", parsed.Model, mappedModel, account.Name)
-				passthroughModel = mappedModel
-			}
+		if passthroughModel != "" && mappedModel != passthroughModel {
+			passthroughBody = s.replaceModelInBody(passthroughBody, mappedModel)
+			logger.LegacyPrintf("service.gateway", "Passthrough model mapping: %s -> %s (account: %s)", parsed.Model, mappedModel, account.Name)
+			passthroughModel = mappedModel
 		}
 		return s.forwardAnthropicAPIKeyPassthroughWithInput(ctx, c, account, anthropicPassthroughForwardInput{
 			Body:          passthroughBody,
@@ -206,6 +219,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	reqModel := parsed.Model
 	reqStream := parsed.Stream
 	originalModel := reqModel
+	clientMetadataUserID := parsed.MetadataUserID
 
 	// === DEBUG: 打印客户端原始请求（headers + body 摘要）===
 	if c != nil {
@@ -217,30 +231,15 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		})
 	}
 
-	// Claude Code 客户端判定：UA 匹配 claude-cli/* 且携带 metadata.user_id。
-	// 真正的 Claude Code 客户端自带完整的 system prompt、cache_control 断点和 header，
-	// 不需要代理做任何 body 级别的 mimicry；强行替换反而会破坏客户端的缓存策略
-	// （长 system prompt 被替换为 ~45 tokens 的短 prompt，低于 Anthropic 1024 token
-	// 最低缓存门槛，导致系统级缓存失效）。
-	//
-	// 对于非 Claude Code 的第三方客户端（opencode 等），仍然走完整 mimicry。
-	var clientUserAgent string
-	if c != nil {
-		clientUserAgent = c.GetHeader("User-Agent")
+	if mappedModel != reqModel {
+		// 替换请求体中的模型名
+		if err := replaceBody(s.replaceModelInBody(body, mappedModel)); err != nil {
+			return nil, err
+		}
+		reqModel = mappedModel
+		parsed.Model = mappedModel
+		logger.LegacyPrintf("service.gateway", "Model mapping applied: %s -> %s (account: %s, source=%s)", originalModel, mappedModel, account.Name, mappingSource)
 	}
-	isClaudeCode := IsClaudeCodeClient(ctx) || isClaudeCodeClient(clientUserAgent, parsed.MetadataUserID)
-
-	// 补充判定：上游 API 网关（如 new-api）转发真实 Claude Code 流量时，
-	// UA 会变成 Go-http-client 但 body 保留了完整的 Claude Code 特征
-	// （billing attribution block + metadata.user_id）。此时如果仍走 mimicry
-	// 重写 system prompt，会破坏 Anthropic prompt cache 的前缀匹配——
-	// 导致 messages 级缓存永远 miss、cache_creation 每轮全量重写。
-	// 通过检查 body 中的 billing attribution block 来识别被代理的真实 CC 流量。
-	if !isClaudeCode && parsed.MetadataUserID != "" {
-		isClaudeCode = systemHasBillingAttributionBlock(body)
-	}
-
-	shouldMimicClaudeCode := account.IsOAuth() && !isClaudeCode
 
 	if shouldMimicClaudeCode {
 		// 与 Parrot 对齐：OAuth 账号无条件重写 system（即使客户端已发了 Claude Code
@@ -312,53 +311,6 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		return nil, err
 	}
 
-	// 应用模型映射：
-	// - APIKey 账号：使用账号级别的显式映射（如果配置），否则透传原始模型名
-	// - OAuth/SetupToken 账号：使用 Anthropic 标准映射（短ID → 长ID）
-	mappedModel := reqModel
-	mappingSource := ""
-	if account.Type == AccountTypeAPIKey {
-		mappedModel = account.GetMappedModel(reqModel)
-		if mappedModel != reqModel {
-			mappingSource = "account"
-		}
-	}
-	if mappingSource == "" && account.Platform == PlatformAnthropic && account.Type == AccountTypeServiceAccount {
-		if candidate, matched := account.ResolveMappedModel(reqModel); matched {
-			mappedModel = candidate
-			mappingSource = "account"
-		} else {
-			normalized := normalizeVertexAnthropicModelID(claude.NormalizeModelID(reqModel))
-			if normalized != reqModel {
-				mappedModel = normalized
-				mappingSource = "vertex"
-			}
-		}
-	}
-	if mappingSource == "" && account.IsAnthropicOAuthOrSetupToken() {
-		if candidate := account.GetMappedModel(reqModel); candidate != reqModel {
-			mappedModel = candidate
-			mappingSource = "account"
-		}
-	}
-	if account.Platform == PlatformAnthropic && account.Type != AccountTypeAPIKey && (mappingSource == "" || account.IsAnthropicOAuthOrSetupToken()) {
-		if normalized := claude.NormalizeModelID(mappedModel); normalized != mappedModel {
-			mappedModel = normalized
-			if mappingSource == "" {
-				mappingSource = "prefix"
-			}
-		}
-	}
-	if mappedModel != reqModel {
-		// 替换请求体中的模型名
-		if err := replaceBody(s.replaceModelInBody(body, mappedModel)); err != nil {
-			return nil, err
-		}
-		reqModel = mappedModel
-		parsed.Model = mappedModel
-		logger.LegacyPrintf("service.gateway", "Model mapping applied: %s -> %s (account: %s, source=%s)", originalModel, mappedModel, account.Name, mappingSource)
-	}
-
 	if s.shouldInjectAnthropicCacheTTL1h(ctx, account) {
 		if err := replaceBody(injectAnthropicCacheControlTTL1h(body)); err != nil {
 			return nil, err
@@ -427,6 +379,24 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				return nil, err
 			}
 			logger.LegacyPrintf("service.gateway", "Account %d: rewrote thinking.type for %s (Anthropic-SDK default 'enabled' -> vendor-specific)", account.ID, reqModel)
+		}
+	}
+
+	// A previous request in this session recovered from this exact rejected
+	// block. Keep the rewrite local until the upstream accepts the wire body.
+	signatureCache, _ := s.cache.(ClaudeSignatureSessionCache)
+	signatureSession := ""
+	var recoveredFingerprint string
+	if signatureCache != nil && bytes.Contains(body, []byte(`"signature"`)) {
+		key := claudeSignatureSessionKey(c, clientMetadataUserID, parsed.SessionContext, account, reqModel)
+		if key != "" && s.thinkingSessionEnabled(ctx, account) {
+			cacheCtx, cancel := context.WithTimeout(ctx, signatureSessionCacheTimeout)
+			known, err := signatureCache.GetRejectedThinkingBlock(cacheCtx, key)
+			cancel()
+			if err == nil {
+				signatureSession = key
+				body, _ = rectifyRejectedThinking(body, known)
+			}
 		}
 	}
 
@@ -515,12 +485,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					}
 					logger.LegacyPrintf("service.gateway", "[warn] Account %d: thinking blocks have invalid signature, retrying with filtered blocks", account.ID)
 
-					// Conservative two-stage fallback:
-					// 1) Disable thinking + thinking->text (preserve content)
-					// 2) Only if upstream still errors AND error message points to tool/function signature issues:
-					//    also downgrade tool_use/tool_result blocks to text.
-
-					filteredBody := FilterThinkingBlocksForRetry(body, reqModel)
+					// With a precise upstream diagnosis, try the same surgical rewrite
+					// that a future cache hit will use. Otherwise keep the normal retry.
+					var fingerprint string
+					if signatureSession != "" {
+						fingerprint = rejectedThinkingFingerprint(wireBody, respBody)
+					}
+					filteredBody, targeted := rectifyRejectedThinking(body, fingerprint)
+					if !targeted {
+						filteredBody = FilterThinkingBlocksForRetry(body, reqModel)
+					}
 					retryCtx, releaseRetryCtx := detachStreamUpstreamContext(ctx, reqStream)
 					retryReq, retryWireBody, buildErr := s.buildUpstreamRequest(retryCtx, c, account, filteredBody, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 					releaseRetryCtx()
@@ -533,6 +507,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 								if err := replaceBody(retryWireBody); err != nil {
 									_ = retryResp.Body.Close()
 									return nil, err
+								}
+								if targeted && retryResp.StatusCode >= 200 && retryResp.StatusCode < 300 {
+									recoveredFingerprint = fingerprint
 								}
 								logger.LegacyPrintf("service.gateway", "Account %d: thinking block retry succeeded (blocks downgraded)", account.ID)
 								resp = retryResp
@@ -561,9 +538,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 									}(),
 								})
 								msg2 := extractUpstreamErrorMessage(retryRespBody)
-								if looksLikeToolSignatureError(msg2) && ctx.Err() == nil && time.Since(retryStart) < maxRetryElapsed {
-									logger.LegacyPrintf("service.gateway", "Account %d: signature retry still failing and looks tool-related, retrying with tool blocks downgraded", account.ID)
-									filteredBody2 := FilterSignatureSensitiveBlocksForRetry(body, reqModel)
+								toolError := looksLikeToolSignatureError(msg2)
+								if (targeted || toolError) && ctx.Err() == nil && time.Since(retryStart) < maxRetryElapsed {
+									// A selective retry can still violate thinking ordering
+									// constraints. Fall back without learning a fingerprint.
+									var filteredBody2 []byte
+									if toolError {
+										filteredBody2 = FilterSignatureSensitiveBlocksForRetry(body, reqModel)
+									} else {
+										filteredBody2 = FilterThinkingBlocksForRetry(body, reqModel)
+									}
 									retryCtx2, releaseRetryCtx2 := detachStreamUpstreamContext(ctx, reqStream)
 									retryReq2, retryWireBody2, buildErr2 := s.buildUpstreamRequest(retryCtx2, c, account, filteredBody2, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 									releaseRetryCtx2()
@@ -571,7 +555,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 										retryResp2, retryErr2 := s.doUpstreamWithClientKeepalive(c, reqStream, retryReq2, proxyURL, account, tlsProfile)
 										if retryErr2 == nil {
 											if retryResp2.StatusCode < 400 {
-												// 二阶段工具块降级成功时也必须更新当前 body。
+												// 二阶段重试成功时也必须更新当前 body。
 												lastWireBody = retryWireBody2
 												if err := replaceBody(retryWireBody2); err != nil {
 													_ = retryResp2.Body.Close()
@@ -595,9 +579,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 											Kind:               "signature_retry_tools_request_error",
 											Message:            sanitizeUpstreamErrorMessage(retryErr2.Error()),
 										})
-										logger.LegacyPrintf("service.gateway", "Account %d: tool-downgrade signature retry failed: %v", account.ID, retryErr2)
+										logger.LegacyPrintf("service.gateway", "Account %d: second signature retry failed: %v", account.ID, retryErr2)
 									} else {
-										logger.LegacyPrintf("service.gateway", "Account %d: tool-downgrade signature retry build failed: %v", account.ID, buildErr2)
+										logger.LegacyPrintf("service.gateway", "Account %d: second signature retry build failed: %v", account.ID, buildErr2)
 									}
 								}
 							}
@@ -923,7 +907,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 	// 处理正常响应
 
-	if !bytes.Equal(lastWireBody, body) {
+	if !bytes.Equal(lastWireBody, parsed.Body.Bytes()) {
 		// 成功后再同步最终 wire body，避免失败重试从已签名 CCH 的 body 继续派生。
 		if err := replaceBody(lastWireBody); err != nil {
 			return nil, err
@@ -961,6 +945,14 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	// A 2xx header can still precede an SSE error or a malformed response.
+	// Only remember a repair after the response itself completed successfully.
+	if recoveredFingerprint != "" && !clientDisconnect {
+		cacheCtx, cancel := context.WithTimeout(ctx, signatureSessionCacheTimeout)
+		_ = signatureCache.SetRejectedThinkingBlock(cacheCtx, signatureSession, recoveredFingerprint, time.Hour)
+		cancel()
 	}
 
 	return &ForwardResult{

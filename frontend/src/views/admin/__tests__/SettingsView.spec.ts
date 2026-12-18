@@ -21,6 +21,7 @@ const {
   updatePanelRateLimitSettings,
   getStreamTimeoutSettings,
   getRectifierSettings,
+  updateRectifierSettings,
   getBetaPolicySettings,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,
@@ -55,6 +56,7 @@ const {
   updatePanelRateLimitSettings: vi.fn().mockImplementation(async (payload) => payload),
   getStreamTimeoutSettings: vi.fn(),
   getRectifierSettings: vi.fn(),
+  updateRectifierSettings: vi.fn().mockImplementation(async (payload) => payload),
   getBetaPolicySettings: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn().mockResolvedValue({
     enabled: true,
@@ -100,6 +102,7 @@ vi.mock("@/api", () => ({
       updatePanelRateLimitSettings,
       getStreamTimeoutSettings,
       getRectifierSettings,
+      updateRectifierSettings,
       getBetaPolicySettings,
       getRegistrationEmailBlacklist: vi.fn().mockResolvedValue({ emails: [], max: 20000 }),
     },
@@ -1223,6 +1226,25 @@ describe("admin SettingsView payment visible method controls", () => {
         affiliate_admin_recharge_enabled: true,
       }),
     );
+  });
+
+  it("opts in to session signature repair without changing max_tokens or API key policy", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+    const toggle = wrapper.get("#thinking-session-rectifier");
+    expect((toggle.element as HTMLInputElement).checked).toBe(false);
+    await toggle.setValue(true);
+    await wrapper.get('[data-testid="save-rectifier-settings"]').trigger("click");
+    await flushPromises();
+    expect(updateRectifierSettings).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: true,
+      thinking_signature_enabled: true,
+      thinking_session_enabled: true,
+      max_tokens_enabled: true,
+      apikey_signature_enabled: false,
+    }));
+    wrapper.unmount();
   });
 
   it("submits Anthropic cache TTL injection gateway setting", async () => {

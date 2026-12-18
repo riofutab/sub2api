@@ -506,6 +506,9 @@ func trimGrokInvalidEncryptedContentRetryBody(body []byte) ([]byte, bool, error)
 	if !trimOpenAIEncryptedReasoningItems(requestBody) {
 		return body, false, nil
 	}
+	// ModelInput requires summary on the first attempt. After stripping an
+	// invalid ciphertext, an empty summary alone has nothing left to replay.
+	dropEmptyGrokReplayReasoning(requestBody)
 
 	retryBody, err := marshalOpenAIUpstreamJSON(requestBody)
 	if err != nil {

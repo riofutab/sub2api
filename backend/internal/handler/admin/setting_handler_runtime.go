@@ -368,6 +368,7 @@ func (h *SettingHandler) GetRectifierSettings(c *gin.Context) {
 	response.Success(c, dto.RectifierSettings{
 		Enabled:                  settings.Enabled,
 		ThinkingSignatureEnabled: settings.ThinkingSignatureEnabled,
+		ThinkingSessionEnabled:   settings.ThinkingSessionEnabled,
 		ThinkingBudgetEnabled:    settings.ThinkingBudgetEnabled,
 		MaxTokensEnabled:         settings.MaxTokensEnabled,
 		APIKeySignatureEnabled:   settings.APIKeySignatureEnabled,
@@ -379,6 +380,7 @@ func (h *SettingHandler) GetRectifierSettings(c *gin.Context) {
 type UpdateRectifierSettingsRequest struct {
 	Enabled                  bool     `json:"enabled"`
 	ThinkingSignatureEnabled bool     `json:"thinking_signature_enabled"`
+	ThinkingSessionEnabled   *bool    `json:"thinking_session_enabled"`
 	ThinkingBudgetEnabled    bool     `json:"thinking_budget_enabled"`
 	MaxTokensEnabled         *bool    `json:"max_tokens_enabled"`
 	APIKeySignatureEnabled   bool     `json:"apikey_signature_enabled"`
@@ -414,24 +416,27 @@ func (h *SettingHandler) UpdateRectifierSettings(c *gin.Context) {
 		cleanedPatterns = append(cleanedPatterns, p)
 	}
 
-	// 未携带 max_tokens_enabled 的旧客户端保持已保存的值
-	var maxTokensEnabled bool
-	if req.MaxTokensEnabled != nil {
-		maxTokensEnabled = *req.MaxTokensEnabled
-	} else {
+	// 旧客户端未携带的字段保持已保存的值。
+	if req.MaxTokensEnabled == nil || req.ThinkingSessionEnabled == nil {
 		current, err := h.settingService.GetRectifierSettings(c.Request.Context())
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		maxTokensEnabled = current.MaxTokensEnabled
+		if req.MaxTokensEnabled == nil {
+			req.MaxTokensEnabled = &current.MaxTokensEnabled
+		}
+		if req.ThinkingSessionEnabled == nil {
+			req.ThinkingSessionEnabled = &current.ThinkingSessionEnabled
+		}
 	}
 
 	settings := &service.RectifierSettings{
 		Enabled:                  req.Enabled,
 		ThinkingSignatureEnabled: req.ThinkingSignatureEnabled,
+		ThinkingSessionEnabled:   *req.ThinkingSessionEnabled,
 		ThinkingBudgetEnabled:    req.ThinkingBudgetEnabled,
-		MaxTokensEnabled:         maxTokensEnabled,
+		MaxTokensEnabled:         *req.MaxTokensEnabled,
 		APIKeySignatureEnabled:   req.APIKeySignatureEnabled,
 		APIKeySignaturePatterns:  cleanedPatterns,
 	}
@@ -455,6 +460,7 @@ func (h *SettingHandler) UpdateRectifierSettings(c *gin.Context) {
 	response.Success(c, dto.RectifierSettings{
 		Enabled:                  updatedSettings.Enabled,
 		ThinkingSignatureEnabled: updatedSettings.ThinkingSignatureEnabled,
+		ThinkingSessionEnabled:   updatedSettings.ThinkingSessionEnabled,
 		ThinkingBudgetEnabled:    updatedSettings.ThinkingBudgetEnabled,
 		MaxTokensEnabled:         updatedSettings.MaxTokensEnabled,
 		APIKeySignatureEnabled:   updatedSettings.APIKeySignatureEnabled,

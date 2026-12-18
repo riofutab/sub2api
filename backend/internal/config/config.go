@@ -1065,6 +1065,9 @@ const (
 type GatewayConfig struct {
 	// AnthropicImageGuardEnabled validates inline images and bounds their longest edge before forwarding.
 	AnthropicImageGuardEnabled bool `mapstructure:"anthropic_image_guard_enabled"`
+	// Claude55LegacyThinkingEnabled 允许 Opus/Sonnet 5.5 将旧式 enabled 改为 adaptive。
+	// 启用后会移除 budget_tokens，原有的思考预算上限不再生效。
+	Claude55LegacyThinkingEnabled bool `mapstructure:"claude55_legacy_thinking_enabled"`
 	// MinOutputTokens is the minimum max_output_tokens used when
 	// converting Chat Completions or Anthropic requests to Responses.
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
@@ -1130,6 +1133,9 @@ type GatewayConfig struct {
 	// 厂商的生图模型（如 gemini-nano-banana-2.1）时在此追加前缀，按不区分大小写的前缀匹配。
 	// 默认空，等价于只放行内置三族，不改变既有行为。
 	OpenAIImagesExtraModelPrefixes []string `mapstructure:"openai_images_extra_model_prefixes"`
+	// CodexVideoReadBridgeEnabled: 是否启用基于 OpenAI OAuth 的进程内内存 MP4 暂存（/v1/files）与 `/v1/responses` video_read 服务端桥接。
+	// 默认关闭（需显式开启）。暂存文件仅驻留当前实例内存（不落盘、不写入 Redis），多副本部署需在网关/负载均衡层按 Authorization 头保持副本亲和。
+	CodexVideoReadBridgeEnabled bool `mapstructure:"codex_video_read_bridge_enabled"`
 	// ForcedCodexInstructionsTemplateFile: 服务端强制附加到 Codex 顶层 instructions 的模板文件路径。
 	// 模板渲染后会直接覆盖最终 instructions；若需要保留客户端 system 转换结果，请在模板中显式引用 {{ .ExistingInstructions }}。
 	ForcedCodexInstructionsTemplateFile string `mapstructure:"forced_codex_instructions_template_file"`
@@ -2584,7 +2590,9 @@ func setDefaults() {
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
 	viper.SetDefault("gateway.codex_image_generation_bridge_enabled", false)
 	viper.SetDefault("gateway.anthropic_image_guard_enabled", false)
+	viper.SetDefault("gateway.claude55_legacy_thinking_enabled", false)
 	viper.SetDefault("gateway.openai_images_extra_model_prefixes", []string{})
+	viper.SetDefault("gateway.codex_video_read_bridge_enabled", false)
 	viper.SetDefault("gateway.openai_passthrough_allow_timeout_headers", false)
 	viper.SetDefault("gateway.openai_compact_model", "gpt-5.5")
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)

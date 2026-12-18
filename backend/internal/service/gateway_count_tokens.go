@@ -30,18 +30,12 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return nil
 	}
 
-	validationModel := parsed.Model
-	if account != nil {
-		if account.IsBedrock() {
-			if resolved, ok := ResolveBedrockModelID(account, validationModel); ok {
-				validationModel = resolved
-			}
-		} else if account.Type == AccountTypeAPIKey {
-			validationModel = account.GetMappedModel(validationModel)
-		}
-	}
+	isClaudeCodeCT := IsClaudeCodeClient(ctx) || (c != nil && c.Request != nil && isClaudeCodeClient(c.GetHeader("User-Agent"), parsed.MetadataUserID))
+	shouldMimicClaudeCode := account != nil && account.IsOAuth() && !isClaudeCodeCT
+
+	mappedModel, mappingSource := resolveAnthropicMessagesModel(account, parsed.Model, shouldMimicClaudeCode)
 	if account != nil && account.Platform == PlatformAnthropic {
-		if err := validateClaude55Request(parsed.Body.Bytes(), validationModel); err != nil {
+		if err := s.prepareClaude55Request(account, parsed, mappedModel); err != nil {
 			s.countTokensError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return err
 		}
@@ -67,12 +61,10 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	if account != nil && account.IsAnthropicAPIKeyPassthroughEnabled() {
 		passthroughBody := parsed.Body.Bytes()
 		passthroughModel := parsed.Model
-		if reqModel := parsed.Model; reqModel != "" {
-			if mappedModel := account.GetMappedModel(reqModel); mappedModel != reqModel {
-				passthroughBody = s.replaceModelInBody(passthroughBody, mappedModel)
-				passthroughModel = mappedModel
-				logger.LegacyPrintf("service.gateway", "CountTokens passthrough model mapping: %s -> %s (account: %s)", reqModel, mappedModel, account.Name)
-			}
+		if reqModel := parsed.Model; reqModel != "" && mappedModel != reqModel {
+			passthroughBody = s.replaceModelInBody(passthroughBody, mappedModel)
+			passthroughModel = mappedModel
+			logger.LegacyPrintf("service.gateway", "CountTokens passthrough model mapping: %s -> %s (account: %s)", reqModel, mappedModel, account.Name)
 		}
 		return s.forwardCountTokensAnthropicAPIKeyPassthrough(ctx, c, account, passthroughBody, passthroughModel)
 	}
@@ -98,8 +90,15 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return err
 	}
 
-	isClaudeCodeCT := IsClaudeCodeClient(ctx) || isClaudeCodeClient(c.GetHeader("User-Agent"), parsed.MetadataUserID)
-	shouldMimicClaudeCode := account.IsOAuth() && !isClaudeCodeCT
+	if reqModel != "" && mappedModel != reqModel {
+		originalReqModel := reqModel
+		if err := replaceBody(s.replaceModelInBody(body, mappedModel)); err != nil {
+			return err
+		}
+		reqModel = mappedModel
+		parsed.Model = mappedModel
+		logger.LegacyPrintf("service.gateway", "CountTokens model mapping applied: %s -> %s (account: %s, source=%s)", originalReqModel, mappedModel, account.Name, mappingSource)
+	}
 
 	if shouldMimicClaudeCode {
 		var normalizedBody []byte
@@ -126,43 +125,6 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		// 上面刚注入的 tools[-1]」可以直接顶到 5 块，而上游对超限是 400。
 		if err := replaceBody(enforceCacheControlLimit(body)); err != nil {
 			return err
-		}
-	}
-
-	// 应用模型映射：
-	// - APIKey 账号：使用账号级别的显式映射（如果配置），否则透传原始模型名
-	// - OAuth/SetupToken 账号：使用 Anthropic 标准映射（短ID → 长ID）
-	if reqModel != "" {
-		mappedModel := reqModel
-		mappingSource := ""
-		if account.Type == AccountTypeAPIKey {
-			mappedModel = account.GetMappedModel(reqModel)
-			if mappedModel != reqModel {
-				mappingSource = "account"
-			}
-		}
-		if mappingSource == "" && account.IsAnthropicOAuthOrSetupToken() {
-			if candidate := account.GetMappedModel(reqModel); candidate != reqModel {
-				mappedModel = candidate
-				mappingSource = "account"
-			}
-		}
-		if account.Platform == PlatformAnthropic && account.Type != AccountTypeAPIKey {
-			if normalized := claude.NormalizeModelID(mappedModel); normalized != mappedModel {
-				mappedModel = normalized
-				if mappingSource == "" {
-					mappingSource = "prefix"
-				}
-			}
-		}
-		if mappedModel != reqModel {
-			originalReqModel := reqModel
-			if err := replaceBody(s.replaceModelInBody(body, mappedModel)); err != nil {
-				return err
-			}
-			reqModel = mappedModel
-			parsed.Model = mappedModel
-			logger.LegacyPrintf("service.gateway", "CountTokens model mapping applied: %s -> %s (account: %s, source=%s)", originalReqModel, mappedModel, account.Name, mappingSource)
 		}
 	}
 

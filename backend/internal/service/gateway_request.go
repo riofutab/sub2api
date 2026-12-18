@@ -743,6 +743,45 @@ func isClaude55SignedThinkingModel(model string) bool {
 	return claude.IsAdaptiveThinkingModel(model)
 }
 
+// resolveAnthropicMessagesModel keeps validation and outgoing requests on
+// the same model. OAuth mimicry historically expands short IDs before account
+// mapping. Other OAuth clients apply account mapping before ID expansion.
+func resolveAnthropicMessagesModel(account *Account, requested string, mimic bool) (model, source string) {
+	if account == nil {
+		return requested, ""
+	}
+	if account.IsBedrock() {
+		if resolved, ok := ResolveBedrockModelID(account, requested); ok {
+			return resolved, "bedrock"
+		}
+		return requested, ""
+	}
+	if account.Type == AccountTypeAPIKey {
+		if mapped := account.GetMappedModel(requested); mapped != requested {
+			return mapped, "account"
+		}
+		return requested, ""
+	}
+	if account.Platform != PlatformAnthropic {
+		return requested, ""
+	}
+	if account.Type == AccountTypeServiceAccount {
+		if mapped, ok := account.ResolveMappedModel(requested); ok {
+			return mapped, "account"
+		}
+		return normalizeVertexAnthropicModelID(claude.NormalizeModelID(requested)), "vertex"
+	}
+	if account.IsAnthropicOAuthOrSetupToken() {
+		if mimic {
+			requested = claude.NormalizeModelID(requested)
+		}
+		if mapped := account.GetMappedModel(requested); mapped != requested {
+			return claude.NormalizeModelID(mapped), "account"
+		}
+	}
+	return claude.NormalizeModelID(requested), "prefix"
+}
+
 // validateClaude55Request rejects settings that the upstream cannot honor.
 // Call before OAuth mimicry can remove tool_choice or alter thinking defaults.
 func validateClaude55Request(body []byte, model string) error {

@@ -926,6 +926,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	noopDeltaKeepaliveDeltaType := ""
 
 	pendingEventLines := make([]string, 0, 4)
+	honorFinalZero := account.honorsAnthropicFinalZeroInput()
 
 	processSSEEvent := func(lines []string) ([]string, string, *sseUsagePatch, error) {
 		if len(lines) == 0 {
@@ -1085,6 +1086,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 
 		usagePatch := s.extractSSEUsagePatch(event)
+		if honorFinalZero && eventType == "message_delta" && usagePatch != nil && cachedDeltaHasZeroInput(dataLine) {
+			usagePatch.hasInputTokens = true
+			usagePatch.inputTokens = 0
+		}
 		if anthropicStreamEventIsTerminal(eventName, dataLine) {
 			sawTerminalEvent = true
 		}
@@ -1539,6 +1544,21 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 		usage.cacheCreationInputTokensFromDetails = true
 	}
 	normalizeAnthropicPromptTotal(usage, patch.promptTokens, patch.promptCacheMissTokens)
+}
+
+// Inspect the original delta, before cached_tokens aliasing. Require both
+// canonical counters in this event. Missing, null, fractional or malformed
+// values must never cause a previous input estimate to be discarded.
+func cachedDeltaHasZeroInput(data string) bool {
+	if !gjson.Valid(data) {
+		return false
+	}
+	u := gjson.Get(data, "usage")
+	if u.Get("input_tokens").String() != "0" {
+		return false
+	}
+	read, err := strconv.Atoi(u.Get("cache_read_input_tokens").String())
+	return err == nil && read > 0
 }
 
 func parseSSEUsageInt(value any) (int, bool) {

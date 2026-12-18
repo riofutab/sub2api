@@ -884,6 +884,18 @@ export default {
         codexImageToolBadgeEnabled: 'Hosted 桥接已开启',
         codexImageToolBadgeDisabled: '不注入 Hosted 工具',
         codexImageToolBadgeBlock: '客户端图片工具已移除',
+        codexVideoReadBridge: 'Codex 视频读取桥接（video_read）',
+        codexVideoReadBridgeDesc:
+          '仅适用于直连 OpenAI OAuth。/v1/files 在内存中暂存 MP4，非流式 /v1/responses 使用服务端 video_read 时会将原视频发送给 OpenAI。账号设置优先于渠道和全局设置。',
+        codexVideoReadBridgeInherit: '跟随渠道 / 全局',
+        codexVideoReadBridgeInheritDesc: '不写入账号覆盖；由所属渠道配置或全局配置决定。',
+        codexVideoReadBridgeEnabled: '启用视频读取桥接',
+        codexVideoReadBridgeEnabledDesc: '显式开启 /v1/files 内存暂存与服务端 video_read 抽帧桥接（全局关闭时也会放行所属分组）。',
+        codexVideoReadBridgeDisabled: '禁用视频读取桥接',
+        codexVideoReadBridgeDisabledDesc: '显式禁止本账号参与 video_read 桥接调度，即使渠道或全局已开启。',
+        codexVideoReadBridgeBadgeInherit: '渠道 / 全局策略',
+        codexVideoReadBridgeBadgeEnabled: '视频桥接已开启',
+        codexVideoReadBridgeBadgeDisabled: '视频桥接已关闭',
         compactMode: 'Compact 模式',
         compactModeDesc:
           '控制本账号在 /responses/compact 调度中的参与方式。Auto 跟随探测结果，Force On 强制允许，Force Off 强制排除。',
@@ -958,6 +970,8 @@ export default {
         apiKeyPassthrough: '自动透传（仅替换认证）',
         apiKeyPassthroughDesc:
           '仅对 Anthropic API Key 生效。开启后，messages/count_tokens 请求将透传上游并仅替换认证，保留计费/并发/审计及必要安全过滤；关闭即可回滚到现有兼容链路。',
+        finalZeroInput: '采信流式响应末尾的零输入量',
+        finalZeroInputHint: '仅在 /v1/messages 流式请求命中缓存时，采用 message_delta 明确返回的 input_tokens: 0（如 Kiro）。缓存写入明细保持不变。若中继用 0 占位，请保持关闭。',
         apiKeyAuthScheme: '上游认证方式',
         apiKeyAuthSchemeDesc: '选择转发到 Anthropic-compatible 上游时使用的 API Key 认证头。Ollama Cloud 使用 Authorization: Bearer。',
         apiKeyAuthSchemeXApiKey: 'x-api-key',

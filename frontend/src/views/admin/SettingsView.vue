@@ -771,6 +771,28 @@
                     />
                   </div>
 
+                  <div class="flex items-center justify-between gap-4">
+                    <div>
+                      <label
+                        for="thinking-session-rectifier"
+                        class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                      >
+                        {{ t("admin.settings.rectifier.thinkingSession") }}
+                      </label>
+                      <p
+                        id="thinking-session-rectifier-hint"
+                        class="text-xs text-gray-500 dark:text-gray-400"
+                      >
+                        {{ t("admin.settings.rectifier.thinkingSessionHint") }}
+                      </p>
+                    </div>
+                    <Toggle
+                      id="thinking-session-rectifier"
+                      v-model="rectifierForm.thinking_session_enabled"
+                      aria-describedby="thinking-session-rectifier-hint"
+                    />
+                  </div>
+
                   <!-- Thinking Budget Rectifier -->
                   <div class="flex items-center justify-between">
                     <div>
@@ -889,6 +911,7 @@
                 >
                   <button
                     type="button"
+                    data-testid="save-rectifier-settings"
                     @click="saveRectifierSettings"
                     :disabled="rectifierSaving"
                     class="btn btn-primary btn-sm"
@@ -9432,6 +9455,7 @@ const rectifierSaving = ref(false);
 const rectifierForm = reactive({
   enabled: true,
   thinking_signature_enabled: true,
+  thinking_session_enabled: false,
   thinking_budget_enabled: true,
   max_tokens_enabled: true,
   apikey_signature_enabled: false,
@@ -12573,6 +12597,7 @@ async function saveRectifierSettings() {
     const updated = await adminAPI.settings.updateRectifierSettings({
       enabled: rectifierForm.enabled,
       thinking_signature_enabled: rectifierForm.thinking_signature_enabled,
+      thinking_session_enabled: rectifierForm.thinking_session_enabled,
       thinking_budget_enabled: rectifierForm.thinking_budget_enabled,
       max_tokens_enabled: rectifierForm.max_tokens_enabled,
       apikey_signature_enabled: rectifierForm.apikey_signature_enabled,
