@@ -1958,8 +1958,16 @@
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
-          <input v-model.number="form.concurrency" type="number" min="1" class="input"
-            @input="form.concurrency = Math.max(1, form.concurrency || 1)" />
+          <input
+            ref="concurrencyInputEl"
+            v-model.number="form.concurrency"
+            data-testid="account-concurrency-input"
+            type="number"
+            min="1"
+            :max="Number.MAX_SAFE_INTEGER"
+            required
+            class="input"
+          />
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
@@ -3575,6 +3583,7 @@ import {
   readOpenAIImageSizeTiers,
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
+import { ensureSubmittableAccountConcurrency } from '@/components/account/accountConcurrency'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
@@ -4727,6 +4736,8 @@ const mixedChannelWarningMessageText = computed(() => {
   }
   return mixedChannelWarningRawMessage.value
 })
+
+const concurrencyInputEl = ref<HTMLInputElement | null>(null)
 
 const form = reactive({
   name: '',
@@ -5967,6 +5978,7 @@ const handleSubmit = async () => {
 			return
 		}
 	}
+  if (!ensureSubmittableAccountConcurrency(form.concurrency, concurrencyInputEl.value)) return
 
   const updatePayload: Record<string, unknown> = { ...form }
   try {

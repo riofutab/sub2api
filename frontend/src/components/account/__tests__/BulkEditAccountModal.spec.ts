@@ -81,6 +81,32 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
 }
 
 describe('BulkEditAccountModal', () => {
+  it('lets concurrency be cleared and replaced instead of keeping a leftover 1', async () => {
+    const wrapper = mountModal()
+    await wrapper.get('#bulk-edit-concurrency-enabled').setValue(true)
+    const input = wrapper.get<HTMLInputElement>('#bulk-edit-concurrency')
+
+    await input.setValue('10')
+    await input.setValue('')
+    expect(input.element.value).toBe('')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+
+    await input.setValue('1.5')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+
+    await input.setValue('5')
+    expect(input.element.value).toBe('5')
+    await input.setValue('50')
+    expect(input.element.value).toBe('50')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      concurrency: 50
+    })
+  })
+
   it('saves an explicitly selected OpenRouter protocol for API-key and upstream targets', async () => {
     const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['apikey', 'upstream'] })
     await wrapper.get('[data-testid="enable-openai-decisions-protocol"]').setValue(true)

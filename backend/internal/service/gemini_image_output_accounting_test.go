@@ -289,3 +289,102 @@ func TestObserveGeminiImageOutputs_FileDataCumulativeChunks(t *testing.T) {
 	beginGeminiImageOutputObservation(c)
 	require.Zero(t, observedGeminiImageOutputs(c))
 }
+
+func TestGeminiForwardNativeNoPhantomImage(t *testing.T) {
+	const model = "gemini-3-pro-image"
+	request := string(geminiSignalTestRequest())
+	image := `{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`
+	for _, tc := range []struct{ name, action, request, body string }{
+		{"count tokens", "countTokens", request, `{"totalTokens":2}`},
+		{"count tokens with echoed image", "countTokens", request, geminiImageResponse(image)},
+		{"text only", "generateContent", request, geminiImageResponse(`{"text":"no image"}`)},
+		{"explicit text", "generateContent", `{"generation_config":{"response_modalities":["TEXT"]},"contents":[{"parts":[{"text":"hi"}]}]}`, geminiImageResponse(`{"text":"hi"}`)},
+		{"no image", "generateContent", request, `{"candidates":[{"finishReason":"NO_IMAGE"}]}`},
+		{"thought only", "generateContent", request, geminiImageResponse(`{"thought":true,"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`)},
+		{"blocked", "generateContent", request, `{"promptFeedback":{"blockReason":"SAFETY"}}`},
+		{"error envelope", "generateContent", request, `{"error":{"code":400,"message":"bad request"}}`},
+		{"stream text only", "streamGenerateContent", request, geminiSignalTestStopSSE + "data: [DONE]\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newGeminiNativeTestContext(t)
+			stream := tc.action == "streamGenerateContent"
+			contentType := "application/json"
+			if stream {
+				contentType = "text/event-stream"
+			}
+			svc := newGeminiSignalService(contentType, tc.body)
+			res, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(), model, tc.action, stream, []byte(tc.request))
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.Zero(t, res.ImageCount)
+			require.False(t, res.ImageEndpoint)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, tc.body, rec.Body.String())
+		})
+	}
+}
+
+func TestGeminiNativeImagePricingUsesObservedCount(t *testing.T) {
+	const model = "gemini-3-pro-image"
+	const groupID int64 = 128
+	ctx := context.Background()
+	forward := func(body string) *ForwardResult {
+		t.Helper()
+		c, _ := newGeminiNativeTestContext(t)
+		svc := newGeminiSignalService("text/event-stream", body)
+		res, err := svc.ForwardNative(ctx, c, geminiSignalTestAccount(), model, "streamGenerateContent", true, geminiSignalTestRequest())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		return res
+	}
+	textOnly := forward(geminiSignalTestStopSSE)
+	require.Zero(t, textOnly.ImageCount)
+	require.Equal(t, 4, textOnly.Usage.OutputTokens)
+	images := geminiImageResponse(`{"fileData":{"mimeType":"image/png","fileUri":"gs://bucket/cat.png"}},{"file_data":{"mime_type":"image/png","file_uri":"gs://bucket/dog.png"}}`)
+	twoImages := forward(strings.Repeat("data: "+images+"\n\n", 2) + geminiSignalTestStopSSE)
+	require.Equal(t, 2, twoImages.ImageCount)
+	require.True(t, twoImages.ImageEndpoint)
+
+	gw := &GatewayService{
+		billingService: NewBillingService(&config.Config{}, nil),
+		resolver:       newOpenAIImageChannelPricingResolverForTest(t, groupID, model, 0.25),
+	}
+	key := &APIKey{GroupID: i64p(groupID), Group: &Group{ID: groupID}}
+	checkCost := func(res *ForwardResult, mode BillingMode, want float64) {
+		t.Helper()
+		cost := gw.calculateRecordUsageCost(ctx, res, key, model, 1, 1, time.Time{})
+		require.NotNil(t, cost)
+		require.Equal(t, string(mode), cost.BillingMode)
+		require.InDelta(t, want, cost.TotalCost, 1e-12)
+		require.InDelta(t, want, cost.ActualCost, 1e-12)
+	}
+	// 渠道和分组的按张价格都不应把一次无图请求算成一张图。
+	checkCost(textOnly, BillingModeImage, 0)
+	checkCost(twoImages, BillingModeImage, 0.50)
+	price := 0.40
+	key.Group.ModelPricing = []ChannelModelPricing{{Models: []string{model}, BillingMode: BillingModeImage, PerRequestPrice: &price}}
+	checkCost(textOnly, BillingModeImage, 0)
+	checkCost(twoImages, BillingModeImage, 0.80)
+	// 按请求计费和纯文本用量继续走原有规则。
+	key.Group.ModelPricing[0].BillingMode = BillingModePerRequest
+	checkCost(textOnly, BillingModePerRequest, price)
+	key.Group.ModelPricing = nil
+	gw.resolver = newOpenAITokenImageChannelPricingResolverForTest(t, groupID, model)
+	checkCost(textOnly, BillingModeToken, 10*3e-6+4*15e-6)
+}
+
+func TestGeminiNativeCollectedImageSurvivesTrailingText(t *testing.T) {
+	const img = `{"candidates":[{"content":{"parts":[{"fileData":{"mimeType":"image/png","fileUri":"gs://bucket/cat.png"}}]}}]}`
+	body := strings.Repeat("data: "+img+"\n\n", 2) + geminiSignalTestStopSSE
+	result, usage, err := collectGeminiSSE(nil, strings.NewReader(body), false)
+	require.NoError(t, err)
+	require.Equal(t, 4, usage.OutputTokens)
+	require.Equal(t, "STOP", extractGeminiFinishReason(result))
+	require.Equal(t, map[string]any{
+		"promptTokenCount": float64(10), "candidatesTokenCount": float64(4), "totalTokenCount": float64(14),
+	}, result["usageMetadata"])
+	parts := extractGeminiParts(result)
+	require.Len(t, parts, 2)
+	require.Equal(t, "hello!", parts[0]["text"])
+	require.Contains(t, parts[1], "fileData")
+}

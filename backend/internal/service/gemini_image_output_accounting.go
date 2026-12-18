@@ -68,7 +68,8 @@ func observedGeminiImageOutputs(c *gin.Context) int {
 	return counter.count
 }
 
-// resolveGeminiImageCount 决定本次请求按几张图计费。
+// resolveGeminiImageCount 保留 Messages 兼容入口的计费规则。
+// Gemini 原生入口直接使用 observedGeminiImageOutputs，不按模型名兜底。
 //
 // 优先用上游真正返回的图片数：走 GeminiMessagesCompatService 的账号多是
 // API Key + 自定义模型映射，客户端请求名和上游模型名都可能是站长自取的别名
@@ -98,7 +99,7 @@ func countGeminiImageOutputs(payload []byte) int {
 	count := 0
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if geminiPartIsImage(part) {
+			if !part.Get("thought").Bool() && geminiPartIsImage(part) {
 				count++
 			}
 			return true

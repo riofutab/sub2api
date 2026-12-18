@@ -1325,6 +1325,12 @@ func (s *GatewayService) calculateTokenCost(
 		resolved = s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &gid, Group: apiKey.Group})
 	}
 
+	// CalculateTokenCostForRequest 默认计一次请求。原生 Gemini 已明确未出图时，
+	// 不能让分组或渠道的按张定价把这一次请求重新算成一张图片。
+	if result.imageCountKnown && result.ImageCount == 0 && resolved != nil && resolved.Mode == BillingModeImage {
+		return &CostBreakdown{BillingMode: string(BillingModeImage)}
+	}
+
 	cost, err := s.billingService.CalculateTokenCostForRequest(TokenCostRequest{
 		Ctx:             ctx,
 		Model:           billingModel,

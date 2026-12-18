@@ -539,8 +539,7 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 					case "supports_search_tool", "use_responses_lite":
 						shared = json.RawMessage("false")
 					case "service_tiers":
-						// Codex decodes service_tiers as a required array; null rejects the whole manifest.
-						shared = json.RawMessage("[]")
+						shared = intersectCodexServiceTiers(toolCandidates)
 					}
 				}
 				break
@@ -569,6 +568,44 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 		}
 	}
 	return result
+}
+
+// intersectCodexServiceTiers runs only when the normalized lists differ. Keep
+// each shared tier's first object (including provider extensions) and order.
+// Undeclared lists across the whole group still inherit the descriptor defaults.
+func intersectCodexServiceTiers(candidates []map[string]json.RawMessage) json.RawMessage {
+	// A tier advances once per account. Repeated IDs cannot make up for a
+	// missing declaration on another account.
+	counts := make(map[string]int)
+	var first []gjson.Result
+	for i, candidate := range candidates {
+		tiers := gjson.ParseBytes(candidate["service_tiers"])
+		if !tiers.IsArray() {
+			return json.RawMessage("[]")
+		}
+		tiers.ForEach(func(_, tier gjson.Result) bool {
+			id := strings.TrimSpace(tier.Get("id").Str)
+			if id != "" && counts[id] == i {
+				counts[id]++
+				if i == 0 {
+					first = append(first, tier)
+				}
+			}
+			return true
+		})
+	}
+	// Codex expects a required array even if no tier is shared.
+	shared := make([]json.RawMessage, 0, len(first))
+	for _, tier := range first {
+		if counts[strings.TrimSpace(tier.Get("id").Str)] == len(candidates) {
+			shared = append(shared, json.RawMessage(tier.Raw))
+		}
+	}
+	encoded, err := json.Marshal(shared)
+	if err != nil {
+		return json.RawMessage("[]")
+	}
+	return encoded
 }
 
 func applyUpstreamModelMetadataToCodexDescriptor(
