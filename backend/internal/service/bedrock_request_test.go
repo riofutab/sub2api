@@ -844,6 +844,26 @@ func TestSanitizeBedrockThinking(t *testing.T) {
 		assert.False(t, gjson.GetBytes(result, "thinking.budget_tokens").Exists())
 	})
 
+	t.Run("adaptive-only models convert enabled to adaptive", func(t *testing.T) {
+		for _, modelID := range []string{
+			"anthropic.claude-haiku-5-5",
+			"global.anthropic.claude-haiku-5-5",
+			"us.anthropic.claude-sonnet-5-v1",
+			"anthropic.claude-mythos-5",
+		} {
+			input := `{"thinking":{"type":"enabled","budget_tokens":16000,"display":"summarized"},"messages":[]}`
+			result := sanitizeBedrockThinking([]byte(input), modelID)
+			assert.JSONEq(t, `{"thinking":{"type":"adaptive","display":"summarized"},"messages":[]}`, string(result), modelID)
+			assert.NoError(t, validateClaude55Request(result, modelID), modelID)
+		}
+	})
+
+	t.Run("haiku 5.5 keeps disabled unchanged", func(t *testing.T) {
+		input := `{"thinking":{"type":"disabled"},"messages":[]}`
+		result := sanitizeBedrockThinking([]byte(input), "anthropic.claude-haiku-5-5")
+		assert.JSONEq(t, input, string(result))
+	})
+
 	t.Run("opus 4.7 keeps adaptive unchanged", func(t *testing.T) {
 		input := `{"thinking":{"type":"adaptive"},"messages":[]}`
 		result := sanitizeBedrockThinking([]byte(input), "us.anthropic.claude-opus-4-7-v1")
@@ -1186,4 +1206,21 @@ func TestSanitizeBedrockCCBetaTokens(t *testing.T) {
 		assert.Contains(t, []string{tokens[0].String(), tokens[1].String()}, "computer-use-2025-11-24")
 		assert.Contains(t, []string{tokens[0].String(), tokens[1].String()}, "context-1m-2025-08-07")
 	})
+}
+
+func TestBedrockAdaptiveThinkingRespectsCCCompat(t *testing.T) {
+	account := &Account{Platform: PlatformAnthropic, Type: AccountTypeBedrock, Credentials: map[string]any{
+		"model_mapping": map[string]any{"public-alias": "global.anthropic.claude-haiku-5-5"},
+	}}
+	modelID, ok := ResolveBedrockModelID(account, "public-alias")
+	require.True(t, ok)
+	body := []byte(`{"model":"public-alias","thinking":{"type":"enabled","budget_tokens":4096},"messages":[]}`)
+	original, err := PrepareBedrockRequestBodyWithTokens(body, modelID, nil, false)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"enabled","budget_tokens":4096}`, gjson.GetBytes(original, "thinking").Raw)
+	compatible, err := PrepareBedrockRequestBodyWithTokens(body, modelID, nil, true)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"adaptive"}`, gjson.GetBytes(compatible, "thinking").Raw)
+	require.NoError(t, validateClaude55Request(compatible, modelID))
+	require.Equal(t, compatible, sanitizeBedrockThinking(compatible, modelID))
 }
