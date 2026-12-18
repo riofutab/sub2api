@@ -18,14 +18,21 @@ import (
 
 // 验证真实发布客户端、同步任务与 PostgreSQL 的整条链路，不使用生产凭据或外部模型。
 func TestCodexVersionSyncPostgresRoundTrip(t *testing.T) {
+	// 无仓储时返回编译期版本。清空手动设置后，只有不低于该版本的同步值才会生效。
+	builtin := service.NewSettingService(nil, nil).GetOpenAICodexClientVersion(context.Background())
+	const newer = "999.0.0"
 	for _, tc := range []struct {
-		name    string
-		limited bool
-		latest  string
+		name          string
+		limited       bool
+		latest        string
+		wantSource    string
+		wantEffective string
 	}{
-		{name: "版本向前更新并保留手动优先级", latest: "0.160.0"},
-		{name: "版本不变仍记录成功但不改版本时间", latest: "0.158.0"},
-		{name: "主限流持久化冷却且保留旧版本", limited: true},
+		{name: "版本向前更新并保留手动优先级", latest: newer, wantSource: "synced", wantEffective: newer},
+		{name: "同步值等于内置版本时仍使用同步值", latest: builtin, wantSource: "synced", wantEffective: builtin},
+		{name: "同步值推进但仍低于内置版本", latest: "0.160.0", wantSource: "builtin", wantEffective: builtin},
+		{name: "版本不变仍记录成功但不改版本时间", latest: "0.158.0", wantSource: "builtin", wantEffective: builtin},
+		{name: "主限流持久化冷却且保留旧版本", limited: true, wantSource: "builtin", wantEffective: builtin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -130,12 +137,15 @@ func TestCodexVersionSyncPostgresRoundTrip(t *testing.T) {
 			require.Never(t, func() bool { return requests.Load() != 1 }, 200*time.Millisecond, 10*time.Millisecond,
 				"重启必须恢复已有检查计划，不能立即重复请求")
 			restarted.Stop()
+			persistedVersion := status.SyncedVersion
 			require.NoError(t, repo.Set(ctx, service.SettingKeyOpenAICodexClientVersion, ""))
 			restartedSettings.InvalidateOpenAICodexClientVersionCache()
 			status, err = restartedSettings.GetOpenAICodexVersionSyncStatus(ctx)
 			require.NoError(t, err)
-			require.Equal(t, "synced", status.VersionSource)
-			require.Equal(t, status.SyncedVersion, restartedSettings.GetOpenAICodexClientVersion(ctx))
+			require.Equal(t, persistedVersion, status.SyncedVersion)
+			require.Equal(t, tc.wantSource, status.VersionSource)
+			require.Equal(t, tc.wantEffective, status.EffectiveVersion)
+			require.Equal(t, tc.wantEffective, restartedSettings.GetOpenAICodexClientVersion(ctx))
 		})
 	}
 }
