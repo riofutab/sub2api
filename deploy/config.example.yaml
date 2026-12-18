@@ -242,6 +242,12 @@ gateway:
   # Minimum max_output_tokens when converting Chat Completions or Anthropic requests to Responses (minimum 16, default 128)
   # Chat Completions 或 Anthropic 请求转换为 Responses 时的最小 max_output_tokens（最小 16，默认 128）
   min_output_tokens: 128
+  # Opus/Sonnet 5.5 only. Convert enabled to adaptive, default missing effort to medium,
+  # and remove budget_tokens from both enabled and adaptive requests. Preserve max_tokens.
+  # 默认关闭。仅对映射后的 Opus/Sonnet 5.5 生效。旧式 enabled 转为 adaptive，
+  # 未指定 effort 时补 medium。已用 adaptive 的请求只移除预算，原思考预算上限不再生效。
+  # Environment: GATEWAY_CLAUDE55_LEGACY_THINKING_ENABLED=true
+  claude55_legacy_thinking_enabled: false
   # Timeout for waiting upstream response headers (seconds)
   # 等待上游响应头超时时间（秒）
   response_header_timeout: 600
