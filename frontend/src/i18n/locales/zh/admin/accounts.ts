@@ -886,7 +886,7 @@ export default {
         codexImageToolBadgeBlock: '客户端图片工具已移除',
         codexVideoReadBridge: 'Codex 视频读取桥接（video_read）',
         codexVideoReadBridgeDesc:
-          '控制直连 OpenAI OAuth 账号的内存 MP4 暂存（/v1/files）与非流式 /v1/responses 服务端 video_read 桥接。账号级设置优先于渠道和全局配置；仅对直连 OAuth 账号生效。',
+          '仅适用于直连 OpenAI OAuth。/v1/files 在内存中暂存 MP4，非流式 /v1/responses 使用服务端 video_read 时会将原视频发送给 OpenAI。账号设置优先于渠道和全局设置。',
         codexVideoReadBridgeInherit: '跟随渠道 / 全局',
         codexVideoReadBridgeInheritDesc: '不写入账号覆盖；由所属渠道配置或全局配置决定。',
         codexVideoReadBridgeEnabled: '启用视频读取桥接',

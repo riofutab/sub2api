@@ -766,7 +766,7 @@ export default {
         codexImageToolBadgeBlock: 'Client image tools stripped',
         codexVideoReadBridge: 'Codex video_read bridge',
         codexVideoReadBridgeDesc:
-          'Controls in-memory MP4 staging (/v1/files) and server-side video_read bridging on non-streaming /v1/responses requests for direct OpenAI OAuth accounts. Account policy takes precedence over channel and global settings.',
+          'Direct OpenAI OAuth only. /v1/files stages MP4s in memory. Server-side video_read in non-streaming /v1/responses sends the original video to OpenAI. Account settings override channel and global settings.',
         codexVideoReadBridgeInherit: 'Follow channel / global',
         codexVideoReadBridgeInheritDesc: 'No account override; follows the channel or global bridge setting.',
         codexVideoReadBridgeEnabled: 'Enable video_read bridge',
