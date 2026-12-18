@@ -267,6 +267,42 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     ])
   })
 
+  it.each([false, true])('saves the Anthropic API key final zero input opt-in as %s', async (enabled) => {
+    const wrapper = mountModal()
+    const selector = '[data-testid="anthropic-final-zero-input"]'
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await selectButtonByText(wrapper, 'admin.accounts.claudeConsole')
+    const toggle = wrapper.get(selector)
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    if (enabled) await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe(String(enabled))
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Anthropic relay')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledOnce()
+    const payload = createAccountMock.mock.calls[0][0]
+    expect(payload).toMatchObject({ platform: 'anthropic', type: 'apikey' })
+    if (enabled) {
+      expect(payload.extra.anthropic_final_zero_input).toBe(true)
+    } else {
+      expect(payload.extra ?? {}).not.toHaveProperty('anthropic_final_zero_input')
+    }
+    wrapper.unmount()
+  })
+
+  it('clears final zero input when switching away from Anthropic API key accounts', async () => {
+    const wrapper = mountModal()
+    const selector = '[data-testid="anthropic-final-zero-input"]'
+    await selectButtonByText(wrapper, 'admin.accounts.claudeConsole')
+    await wrapper.get(selector).trigger('click')
+    await selectButtonByText(wrapper, 'admin.accounts.bedrockLabel')
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await selectButtonByText(wrapper, 'admin.accounts.claudeConsole')
+    expect(wrapper.get(selector).attributes('aria-checked')).toBe('false')
+    wrapper.unmount()
+  })
+
   it.each(['apikey', 'bedrock'])('saves independent transport cooldown settings for %s', async (type) => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, type === 'apikey' ? 'admin.accounts.claudeConsole' : 'admin.accounts.bedrockLabel')

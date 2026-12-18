@@ -970,6 +970,8 @@ export default {
         apiKeyPassthrough: '自动透传（仅替换认证）',
         apiKeyPassthroughDesc:
           '仅对 Anthropic API Key 生效。开启后，messages/count_tokens 请求将透传上游并仅替换认证，保留计费/并发/审计及必要安全过滤；关闭即可回滚到现有兼容链路。',
+        finalZeroInput: '采信流式响应末尾的零输入量',
+        finalZeroInputHint: '仅在 /v1/messages 流式请求命中缓存时，采用 message_delta 明确返回的 input_tokens: 0（如 Kiro）。缓存写入明细保持不变。若中继用 0 占位，请保持关闭。',
         apiKeyAuthScheme: '上游认证方式',
         apiKeyAuthSchemeDesc: '选择转发到 Anthropic-compatible 上游时使用的 API Key 认证头。Ollama Cloud 使用 Authorization: Bearer。',
         apiKeyAuthSchemeXApiKey: 'x-api-key',

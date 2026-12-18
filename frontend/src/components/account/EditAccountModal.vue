@@ -2526,6 +2526,22 @@
             />
           </button>
         </div>
+        <div class="mt-4 flex items-center justify-between gap-4">
+          <div>
+            <label for="edit-anthropic-final-zero-input" class="input-label mb-0">
+              {{ t('admin.accounts.anthropic.finalZeroInput') }}
+            </label>
+            <p id="edit-anthropic-final-zero-input-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.anthropic.finalZeroInputHint') }}
+            </p>
+          </div>
+          <Toggle
+            id="edit-anthropic-final-zero-input"
+            v-model="anthropicFinalZeroInput"
+            data-testid="anthropic-final-zero-input"
+            aria-describedby="edit-anthropic-final-zero-input-hint"
+          />
+        </div>
       </div>
 
       <div
@@ -4333,6 +4349,7 @@ type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
 const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicFinalZeroInput = ref(false)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
 const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
@@ -4916,6 +4933,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexImageToolMode.value = 'inherit'
   codexVideoReadBridgeMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
+  anthropicFinalZeroInput.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
   webSearchEmulationMode.value = 'default'
   if (newAccount.platform === 'openai' && (newAccount.type === 'apikey' || newAccount.type === 'upstream')) {
@@ -5003,6 +5021,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
     anthropicPassthroughEnabled.value = extra?.anthropic_passthrough === true
+    anthropicFinalZeroInput.value = extra?.anthropic_final_zero_input === true
     anthropicAPIKeyAuthScheme.value = extra?.anthropic_apikey_auth_scheme === 'authorization_bearer'
       ? 'authorization_bearer'
       : 'x_api_key'
@@ -6491,6 +6510,11 @@ const handleSubmit = async () => {
         newExtra.anthropic_passthrough = true
       } else {
         delete newExtra.anthropic_passthrough
+      }
+      if (anthropicFinalZeroInput.value) {
+        newExtra.anthropic_final_zero_input = true
+      } else {
+        delete newExtra.anthropic_final_zero_input
       }
       if (anthropicAPIKeyAuthScheme.value === 'authorization_bearer') {
         newExtra.anthropic_apikey_auth_scheme = 'authorization_bearer'

@@ -2527,6 +2527,13 @@ func (a *Account) IsAnthropicAPIKeyPassthroughEnabled() bool {
 	return ok && enabled
 }
 
+// Only opt in for relays that report the uncached input bucket on a cache hit.
+// Other relays use zero as a placeholder even for independently billed input.
+func (a *Account) honorsAnthropicFinalZeroInput() bool {
+	return a != nil && a.Platform == PlatformAnthropic && a.Type == AccountTypeAPIKey &&
+		a.Extra["anthropic_final_zero_input"] == true
+}
+
 // WebSearch 模拟三态常量
 const (
 	WebSearchModeDefault  = "default"  // 跟随渠道配置

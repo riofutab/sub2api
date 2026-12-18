@@ -358,6 +358,48 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it.each([false, true])('loads Anthropic final zero input as %s and saves the change', async (enabled) => {
+    const account = {
+      ...buildAccount(),
+      platform: 'anthropic',
+      extra: {
+        anthropic_passthrough: true,
+        ...(enabled ? { anthropic_final_zero_input: true } : {})
+      }
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="anthropic-final-zero-input"]')
+    expect(toggle.attributes('aria-checked')).toBe(String(enabled))
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe(String(!enabled))
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledOnce()
+    const extra = updateAccountMock.mock.calls[0][1].extra
+    expect(extra.anthropic_passthrough).toBe(true)
+    if (enabled) {
+      expect(extra).not.toHaveProperty('anthropic_final_zero_input')
+    } else {
+      expect(extra.anthropic_final_zero_input).toBe(true)
+    }
+    wrapper.unmount()
+  })
+
+  it('limits final zero input to Anthropic API key accounts', async () => {
+    const account = { ...buildAccount(), platform: 'anthropic', extra: { anthropic_final_zero_input: true } }
+    const wrapper = mountModal(account)
+    const selector = '[data-testid="anthropic-final-zero-input"]'
+    await wrapper.setProps({ account: { ...account, id: 2, extra: {} } })
+    expect(wrapper.get(selector).attributes('aria-checked')).toBe('false')
+    await wrapper.setProps({ account: { ...account, id: 3, type: 'oauth' } })
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await wrapper.setProps({ account: buildAccount() })
+    expect(wrapper.find(selector).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it.each(['apikey', 'bedrock', 'oauth'])('loads and saves transport cooldown settings for Anthropic %s', async (type) => {
     const account = { ...buildAccount(), platform: 'anthropic', type,
       extra: { transport_error_cooldown_enabled: false, transport_error_cooldown_minutes: 3, unrelated: 'keep' } }

@@ -464,6 +464,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	sawTerminalEvent := false
 	sawInBandError := false
 	sawNonPingData := false
+	honorFinalZero := account.honorsAnthropicFinalZeroInput()
 
 	writeLineToClient := func(rawLine string) {
 		if clientDisconnected {
@@ -785,6 +786,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
+				}
+				if honorFinalZero && dataType == "message_delta" && cachedDeltaHasZeroInput(data) {
+					// Apply before normalizing authoritative prompt totals and misses.
+					usage.InputTokens = 0
 				}
 				parseSSEUsagePassthrough(data, usage)
 

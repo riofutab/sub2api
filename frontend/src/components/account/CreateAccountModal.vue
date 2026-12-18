@@ -3441,6 +3441,22 @@
             />
           </button>
         </div>
+        <div class="mt-4 flex items-center justify-between gap-4">
+          <div>
+            <label for="create-anthropic-final-zero-input" class="input-label mb-0">
+              {{ t('admin.accounts.anthropic.finalZeroInput') }}
+            </label>
+            <p id="create-anthropic-final-zero-input-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.anthropic.finalZeroInputHint') }}
+            </p>
+          </div>
+          <Toggle
+            id="create-anthropic-final-zero-input"
+            v-model="anthropicFinalZeroInput"
+            data-testid="anthropic-final-zero-input"
+            aria-describedby="create-anthropic-final-zero-input-hint"
+          />
+        </div>
       </div>
 
       <div
@@ -4874,6 +4890,7 @@ const codexFingerprintModeOptions = computed(() => [
 ])
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicFinalZeroInput = ref(false)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
 const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
@@ -5371,6 +5388,7 @@ watch(
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
+      anthropicFinalZeroInput.value = false
       anthropicAPIKeyAuthScheme.value = 'x_api_key'
       webSearchEmulationMode.value = 'default'
     }
@@ -5403,6 +5421,7 @@ watch(
     }
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
+      anthropicFinalZeroInput.value = false
       anthropicAPIKeyAuthScheme.value = 'x_api_key'
       webSearchEmulationMode.value = 'default'
     }
@@ -5843,6 +5862,7 @@ const resetForm = () => {
   codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
+  anthropicFinalZeroInput.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
   webSearchEmulationMode.value = 'default'
   // Reset quota control state
@@ -6008,6 +6028,11 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
     extra.anthropic_passthrough = true
   } else {
     delete extra.anthropic_passthrough
+  }
+  if (anthropicFinalZeroInput.value) {
+    extra.anthropic_final_zero_input = true
+  } else {
+    delete extra.anthropic_final_zero_input
   }
   if (anthropicAPIKeyAuthScheme.value === 'authorization_bearer') {
     extra.anthropic_apikey_auth_scheme = 'authorization_bearer'
