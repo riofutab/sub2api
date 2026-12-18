@@ -73,6 +73,7 @@ func TestGetRectifierSettings_LegacyJSONDefaultsMaxTokensEnabled(t *testing.T) {
 	got := decodeRectifierSettingsResponse(t, rec)
 	require.True(t, got.Enabled)
 	require.True(t, got.ThinkingSignatureEnabled)
+	require.False(t, got.ThinkingSessionEnabled)
 	require.False(t, got.ThinkingBudgetEnabled, "stored values must still win over defaults")
 	require.True(t, got.MaxTokensEnabled, "field missing from legacy JSON must default to enabled")
 	require.NotNil(t, got.APIKeySignaturePatterns)
@@ -112,4 +113,21 @@ func TestUpdateRectifierSettings_OmittedMaxTokensEnabledKeepsSavedValue(t *testi
 		"thinking_budget_enabled":    true,
 	})
 	require.True(t, got.MaxTokensEnabled, "legacy settings default to enabled and stay enabled")
+}
+
+func TestUpdateRectifierSettings_ThinkingSessionRoundTrip(t *testing.T) {
+	handler, repo := newRectifierSettingHandlerForTest(legacyRectifierSettingsJSON)
+	got := putRectifierSettings(t, handler, map[string]any{
+		"enabled":                  true,
+		"thinking_session_enabled": true,
+		"max_tokens_enabled":       false,
+	})
+	require.True(t, got.ThinkingSessionEnabled)
+	require.Contains(t, repo.values[service.SettingKeyRectifierSettings], `"thinking_session_enabled":true`)
+	got = putRectifierSettings(t, handler, map[string]any{"enabled": true})
+	require.True(t, got.ThinkingSessionEnabled)
+	require.False(t, got.MaxTokensEnabled)
+	got = putRectifierSettings(t, handler, map[string]any{"enabled": true, "thinking_session_enabled": false})
+	require.False(t, got.ThinkingSessionEnabled)
+	require.False(t, got.MaxTokensEnabled)
 }

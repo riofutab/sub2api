@@ -219,6 +219,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	reqModel := parsed.Model
 	reqStream := parsed.Stream
 	originalModel := reqModel
+	clientMetadataUserID := parsed.MetadataUserID
 
 	// === DEBUG: 打印客户端原始请求（headers + body 摘要）===
 	if c != nil {
@@ -381,6 +382,23 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 	}
 
+	// A previous request in this session recovered from this exact rejected
+	// block. Keep the rewrite local until the upstream accepts the wire body.
+	signatureCache, _ := s.cache.(ClaudeSignatureSessionCache)
+	signatureSession := ""
+	if signatureCache != nil && bytes.Contains(body, []byte(`"signature"`)) {
+		key := claudeSignatureSessionKey(c, clientMetadataUserID, parsed.SessionContext, account, reqModel)
+		if key != "" && s.thinkingSessionEnabled(ctx, account) {
+			cacheCtx, cancel := context.WithTimeout(ctx, signatureSessionCacheTimeout)
+			known, err := signatureCache.GetRejectedThinkingBlock(cacheCtx, key)
+			cancel()
+			if err == nil {
+				signatureSession = key
+				body, _ = rectifyRejectedThinking(body, known)
+			}
+		}
+	}
+
 	// 重试循环
 	var resp *http.Response
 	lastWireBody := body
@@ -466,12 +484,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					}
 					logger.LegacyPrintf("service.gateway", "[warn] Account %d: thinking blocks have invalid signature, retrying with filtered blocks", account.ID)
 
-					// Conservative two-stage fallback:
-					// 1) Disable thinking + thinking->text (preserve content)
-					// 2) Only if upstream still errors AND error message points to tool/function signature issues:
-					//    also downgrade tool_use/tool_result blocks to text.
-
-					filteredBody := FilterThinkingBlocksForRetry(body, reqModel)
+					// With a precise upstream diagnosis, try the same surgical rewrite
+					// that a future cache hit will use. Otherwise keep the normal retry.
+					var fingerprint string
+					if signatureSession != "" {
+						fingerprint = rejectedThinkingFingerprint(wireBody, respBody)
+					}
+					filteredBody, targeted := rectifyRejectedThinking(body, fingerprint)
+					if !targeted {
+						filteredBody = FilterThinkingBlocksForRetry(body, reqModel)
+					}
 					retryCtx, releaseRetryCtx := detachStreamUpstreamContext(ctx, reqStream)
 					retryReq, retryWireBody, buildErr := s.buildUpstreamRequest(retryCtx, c, account, filteredBody, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 					releaseRetryCtx()
@@ -484,6 +506,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 								if err := replaceBody(retryWireBody); err != nil {
 									_ = retryResp.Body.Close()
 									return nil, err
+								}
+								if targeted && retryResp.StatusCode >= 200 && retryResp.StatusCode < 300 {
+									cacheCtx, cancel := context.WithTimeout(ctx, signatureSessionCacheTimeout)
+									_ = signatureCache.SetRejectedThinkingBlock(cacheCtx, signatureSession, fingerprint, time.Hour)
+									cancel()
 								}
 								logger.LegacyPrintf("service.gateway", "Account %d: thinking block retry succeeded (blocks downgraded)", account.ID)
 								resp = retryResp
@@ -512,9 +539,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 									}(),
 								})
 								msg2 := extractUpstreamErrorMessage(retryRespBody)
-								if looksLikeToolSignatureError(msg2) && ctx.Err() == nil && time.Since(retryStart) < maxRetryElapsed {
-									logger.LegacyPrintf("service.gateway", "Account %d: signature retry still failing and looks tool-related, retrying with tool blocks downgraded", account.ID)
-									filteredBody2 := FilterSignatureSensitiveBlocksForRetry(body, reqModel)
+								toolError := looksLikeToolSignatureError(msg2)
+								if (targeted || toolError) && ctx.Err() == nil && time.Since(retryStart) < maxRetryElapsed {
+									// A selective retry can still violate thinking ordering
+									// constraints. Fall back without learning a fingerprint.
+									var filteredBody2 []byte
+									if toolError {
+										filteredBody2 = FilterSignatureSensitiveBlocksForRetry(body, reqModel)
+									} else {
+										filteredBody2 = FilterThinkingBlocksForRetry(body, reqModel)
+									}
 									retryCtx2, releaseRetryCtx2 := detachStreamUpstreamContext(ctx, reqStream)
 									retryReq2, retryWireBody2, buildErr2 := s.buildUpstreamRequest(retryCtx2, c, account, filteredBody2, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 									releaseRetryCtx2()
@@ -522,7 +556,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 										retryResp2, retryErr2 := s.doUpstreamWithClientKeepalive(c, reqStream, retryReq2, proxyURL, account, tlsProfile)
 										if retryErr2 == nil {
 											if retryResp2.StatusCode < 400 {
-												// 二阶段工具块降级成功时也必须更新当前 body。
+												// 二阶段重试成功时也必须更新当前 body。
 												lastWireBody = retryWireBody2
 												if err := replaceBody(retryWireBody2); err != nil {
 													_ = retryResp2.Body.Close()
@@ -546,9 +580,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 											Kind:               "signature_retry_tools_request_error",
 											Message:            sanitizeUpstreamErrorMessage(retryErr2.Error()),
 										})
-										logger.LegacyPrintf("service.gateway", "Account %d: tool-downgrade signature retry failed: %v", account.ID, retryErr2)
+										logger.LegacyPrintf("service.gateway", "Account %d: second signature retry failed: %v", account.ID, retryErr2)
 									} else {
-										logger.LegacyPrintf("service.gateway", "Account %d: tool-downgrade signature retry build failed: %v", account.ID, buildErr2)
+										logger.LegacyPrintf("service.gateway", "Account %d: second signature retry build failed: %v", account.ID, buildErr2)
 									}
 								}
 							}
@@ -874,7 +908,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 	// 处理正常响应
 
-	if !bytes.Equal(lastWireBody, body) {
+	if !bytes.Equal(lastWireBody, parsed.Body.Bytes()) {
 		// 成功后再同步最终 wire body，避免失败重试从已签名 CCH 的 body 继续派生。
 		if err := replaceBody(lastWireBody); err != nil {
 			return nil, err

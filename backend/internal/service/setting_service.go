@@ -166,6 +166,7 @@ type SettingService struct {
 
 	// 网关热路径设置缓存（见 setting_hot_path_cache.go）。
 	betaPolicySettingsCache       hotPathSettingCache[betaPolicySettingsResult]
+	thinkingSessionSettingsCache  hotPathSettingCache[*RectifierSettings]
 	openAIFastPolicySettingsCache hotPathSettingCache[openAIFastPolicySettingsResult]
 	identityPatchSettingsCache    hotPathSettingCache[identityPatchSettings]
 

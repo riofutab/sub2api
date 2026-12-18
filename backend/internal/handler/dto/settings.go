@@ -508,6 +508,7 @@ type StreamTimeoutSettings struct {
 type RectifierSettings struct {
 	Enabled                  bool     `json:"enabled"`
 	ThinkingSignatureEnabled bool     `json:"thinking_signature_enabled"`
+	ThinkingSessionEnabled   bool     `json:"thinking_session_enabled"`
 	ThinkingBudgetEnabled    bool     `json:"thinking_budget_enabled"`
 	MaxTokensEnabled         bool     `json:"max_tokens_enabled"`
 	APIKeySignatureEnabled   bool     `json:"apikey_signature_enabled"`

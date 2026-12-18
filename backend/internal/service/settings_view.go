@@ -525,13 +525,14 @@ func DefaultStreamTimeoutSettings() *StreamTimeoutSettings {
 type RectifierSettings struct {
 	Enabled                  bool     `json:"enabled"`                    // 总开关
 	ThinkingSignatureEnabled bool     `json:"thinking_signature_enabled"` // Thinking 签名整流
+	ThinkingSessionEnabled   bool     `json:"thinking_session_enabled"`   // Claude 会话签名预整流
 	ThinkingBudgetEnabled    bool     `json:"thinking_budget_enabled"`    // Thinking Budget 整流
 	MaxTokensEnabled         bool     `json:"max_tokens_enabled"`         // max_tokens 上限整流
 	APIKeySignatureEnabled   bool     `json:"apikey_signature_enabled"`   // API Key 签名整流开关
 	APIKeySignaturePatterns  []string `json:"apikey_signature_patterns"`  // API Key 自定义匹配关键词
 }
 
-// DefaultRectifierSettings 返回默认的整流器配置（API Key 签名整流以外全部启用）
+// DefaultRectifierSettings 返回默认的整流器配置（API Key 签名整流、会话预整流默认关闭）
 func DefaultRectifierSettings() *RectifierSettings {
 	return &RectifierSettings{
 		Enabled:                  true,
