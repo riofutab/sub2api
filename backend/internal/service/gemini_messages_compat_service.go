@@ -1568,8 +1568,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	clientDisconnect := false
-	streamFinished := false
-	partialOnError := false
 	// streamErr 非空表示流式上游中断；result 同时非空时仍要记账，故先记录错误、
 	// 走完共用收尾再返回（对齐 Anthropic/OpenAI 链的 partialStreamUsageResult）。
 	var streamErr error
@@ -1583,8 +1581,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
-		streamFinished = streamRes.finished
-		partialOnError = streamRes.partialOnError
 	} else {
 		if useUpstreamStream {
 			var best geminiResponseSignal
@@ -1618,10 +1614,10 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	// 图片生成计费
 	imageInputSize := s.extractImageInputSize(body)
 	imageSize := normalizeOpenAIImageSizeTier(imageInputSize)
-	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	// 客户端在收到结束分片前断开、或上游读流中断时，只计已送达的图片。
-	if (clientDisconnect || partialOnError) && !streamFinished {
-		imageCount = observedGeminiImageOutputs(c)
+	// 原生接口只按实际输出的图片计费，纯文本、拦截和断流均沿用同一规则。
+	imageCount := observedGeminiImageOutputs(c)
+	if action == "countTokens" {
+		imageCount = 0
 	}
 
 	return &ForwardResult{
@@ -1639,6 +1635,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		ClientDisconnect:              clientDisconnect,
 		ImageEndpoint:                 imageCount > 0,
 		ImageCount:                    imageCount,
+		imageCountKnown:               true,
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
 		UpstreamPriceMultiplier:       VertexUpstreamPriceMultiplier(account, mappedModel, cachedContentLocation),
@@ -2609,6 +2606,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 
 	var last map[string]any
 	var lastWithParts map[string]any
+	var maxImages int
 	var collectedTextParts []string // Collect all text parts for aggregation
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
@@ -2651,9 +2649,19 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 						last = parsed
 						if u := extractGeminiUsage(rawBytes); u != nil {
 							usage = u
+							if maxImages > 0 {
+								lastWithParts["usageMetadata"] = parsed["usageMetadata"]
+							}
+						}
+						if maxImages > 0 {
+							mergeGeminiImageFinishReason(lastWithParts, parsed)
 						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
-							lastWithParts = parsed
+							// 保留图片最多的分片，避免末尾文本覆盖已生成的图或重复累计同一张图。
+							if images := countGeminiImageOutputs(rawBytes); images >= maxImages {
+								maxImages = images
+								lastWithParts = parsed
+							}
 							// Collect text from each part for aggregation
 							for _, part := range parts {
 								if text, ok := part["text"].(string); ok && text != "" {
@@ -2675,6 +2683,31 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	}
 
 	return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+}
+
+// 选用较早的图片分片时，保留后续文本或空分片中对应候选项的结束信息。
+func mergeGeminiImageFinishReason(target, chunk map[string]any) {
+	dst, _ := target["candidates"].([]any)
+	src, _ := chunk["candidates"].([]any)
+	for i, v := range src {
+		from, _ := v.(map[string]any)
+		reason, _ := from["finishReason"].(string)
+		if reason == "" || i >= len(dst) {
+			continue
+		}
+		to, _ := dst[i].(map[string]any)
+		srcIndex, _ := asInt(from["index"])
+		dstIndex, _ := asInt(to["index"])
+		if to == nil || srcIndex != dstIndex {
+			continue
+		}
+		to["finishReason"] = reason
+		if message, ok := from["finishMessage"].(string); ok {
+			to["finishMessage"] = message
+		} else {
+			delete(to, "finishMessage")
+		}
+	}
 }
 
 func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) map[string]any {
@@ -2768,8 +2801,6 @@ type geminiNativeStreamResult struct {
 	usage            *ClaudeUsage
 	firstTokenMs     *int
 	clientDisconnect bool // 客户端在流式传输中途断开，结果为断开前已收集的部分
-	finished         bool // 断开前已收到上游 finishReason
-	partialOnError   bool // 上游读流中断（客户端仍在），已下发的正文与用量需照常记账
 }
 
 func isGeminiInsufficientScope(headers http.Header, body []byte) bool {
@@ -2947,7 +2978,6 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	sawDataEvent := false
 	fallback := &geminiSSEFallbackBody{}
 	clientDisconnect := false
-	finished := false
 
 	for {
 		line, err := reader.ReadLineString()
@@ -2985,10 +3015,6 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					observer.ObserveGemini(rawBytes)
 					observeGeminiImageOutputs(c, rawBytes)
 
-					if gjson.GetBytes(rawBytes, "candidates.0.finishReason").String() != "" {
-						finished = true
-					}
-
 					if firstTokenMs == nil {
 						ms := int(time.Since(startTime).Milliseconds())
 						firstTokenMs = &ms
@@ -3022,10 +3048,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					// 同时带回已观测结果，由 handler 记账（对齐 Anthropic/OpenAI 链 #5148）。
 					logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] Upstream stream ended early (account=%d), returning observed usage with the error: %v", account.ID, err)
 					return &geminiNativeStreamResult{
-						usage:          usage,
-						firstTokenMs:   firstTokenMs,
-						finished:       finished,
-						partialOnError: true,
+						usage:        usage,
+						firstTokenMs: firstTokenMs,
 					}, err
 				}
 				return nil, err
@@ -3038,7 +3062,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 
 	s.finalizeGeminiSSESignal(c, account, true, upstreamRequestID, best, sawDataEvent, fallback)
 
-	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finished}, nil
+	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect}, nil
 }
 
 // unwrapGeminiResponse 解包 Gemini OAuth 响应中的 response 字段
