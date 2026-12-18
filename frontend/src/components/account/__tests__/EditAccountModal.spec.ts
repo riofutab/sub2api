@@ -332,6 +332,51 @@ function mountModal(account = buildAccount(), renderGroupSelector = false) {
 }
 
 describe('EditAccountModal', () => {
+  it('lets numeric fields be cleared and retyped without a leftover digit', async () => {
+    const account = buildAccount()
+    account.concurrency = 10
+    account.priority = 3
+    account.rate_multiplier = 2
+    account.load_factor = 4
+    const wrapper = mountModal(account)
+    const inputs = wrapper.findAll<HTMLInputElement>('form#edit-account-form input[type="number"]:not([disabled])')
+    expect(inputs.length).toBeGreaterThan(1)
+
+    for (const input of inputs) {
+      await input.setValue('10')
+      await input.setValue('')
+      expect(input.element.value).toBe('')
+      await input.setValue('5')
+      expect(input.element.value).toBe('5')
+      await input.setValue('50')
+      expect(input.element.value).toBe('50')
+    }
+    wrapper.unmount()
+  })
+
+  it('saves a replaced concurrency value and keeps an empty draft from being submitted', async () => {
+    const account = buildAccount()
+    account.concurrency = 10
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const input = wrapper.get<HTMLInputElement>('[data-testid="account-concurrency-input"]')
+
+    expect(input.element.value).toBe('10')
+    await input.setValue('')
+    expect(input.element.value).toBe('')
+    expect(input.element.validity.valueMissing).toBe(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+
+    await input.setValue('50')
+    expect(input.element.validity.valid).toBe(true)
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]?.concurrency).toBe(50)
+    wrapper.unmount()
+  })
+
   it('preserves the protocol when editing an OpenAI upstream account', async () => {
     const account = { ...buildAccount(), type: 'upstream', credentials: { base_url: 'https://openrouter.ai/api/v1', openai_decisions_protocol: 'openrouter' } } as any
     updateAccountMock.mockResolvedValue(account)
