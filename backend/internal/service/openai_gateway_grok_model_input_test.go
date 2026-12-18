@@ -311,4 +311,13 @@ func TestSanitizeGrokResponsesModelInputEnsuresReasoningSummary(t *testing.T) {
 
 	require.Equal(t, "enc-keep-summary", gjson.GetBytes(patched, "input.4.encrypted_content").String())
 	require.JSONEq(t, `[{"type":"summary_text","text":"keep"}]`, gjson.GetBytes(patched, "input.4.summary").Raw)
+
+	retry, changed, err := trimGrokInvalidEncryptedContentRetryBody(patched)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, gjson.GetBytes(retry, "input").Array(), 3)
+	require.Equal(t, "hi", gjson.GetBytes(retry, "input.0.content").String())
+	require.JSONEq(t, `[{"type":"summary_text","text":"keep"}]`, gjson.GetBytes(retry, "input.1.summary").Raw)
+	require.False(t, gjson.GetBytes(retry, "input.1.encrypted_content").Exists())
+	require.Equal(t, "again", gjson.GetBytes(retry, "input.2.content").String())
 }
