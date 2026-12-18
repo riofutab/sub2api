@@ -185,9 +185,16 @@ func TestOpenAIGatewayHandlerSubmitOpenAIUsageRecordTask_ImageResultUsesMandator
 	h.submitOpenAIUsageRecordTask(context.Background(), &service.OpenAIForwardResult{ImageCount: 1}, func(ctx context.Context) {
 		called.Store(true)
 	})
+	var videoCalled atomic.Bool
+	h.submitOpenAIUsageRecordTask(context.Background(), &service.OpenAIForwardResult{
+		TurnUsages: []service.OpenAIUsage{{InputTokens: 30}},
+	}, func(ctx context.Context) {
+		videoCalled.Store(true)
+	})
 	close(release)
 
 	require.True(t, called.Load(), "image usage task must be mandatory when async submit is dropped")
+	require.True(t, videoCalled.Load(), "video_read turns must be billed even on queue overflow")
 }
 
 func TestOpenAIGatewayHandlerSubmitOpenAIUsageRecordTask_SearchCountUsesMandatoryFallback(t *testing.T) {

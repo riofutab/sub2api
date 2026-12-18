@@ -770,6 +770,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 	multiplier float64,
 	pricingAt time.Time,
 	tokens UsageTokens,
+	imageCount int,
 	serviceTier string,
 	reasoningEffort string,
 	longContextBillingGate *bool,
@@ -783,6 +784,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			multiplier,
 			pricingAt,
 			tokens,
+			imageCount,
 			serviceTier,
 			reasoningEffort,
 			longContextBillingGate,
@@ -801,6 +803,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			multiplier,
 			pricingAt,
 			turnTokens,
+			imageCount,
 			turnTier,
 			reasoningEffort,
 			longContextBillingGate,
@@ -818,6 +821,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 				multiplier,
 				pricingAt,
 				bestTokens,
+				imageCount,
 				bestTier,
 				reasoningEffort,
 				longContextBillingGate,
@@ -833,6 +837,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 		combined.ImageOutputCost += turnCost.ImageOutputCost
 		combined.CacheCreationCost += turnCost.CacheCreationCost
 		combined.CacheReadCost += turnCost.CacheReadCost
+		combined.AdvisorCost += turnCost.AdvisorCost
 		combined.TotalCost += turnCost.TotalCost
 		combined.ActualCost += turnCost.ActualCost
 		if turnCost.LongContextBillingApplied {

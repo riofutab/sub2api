@@ -872,6 +872,44 @@ func TestGatewayVideoReadDisabledByDefaultAndNoRegression(t *testing.T) {
 	require.Equal(t, "plain response", gjson.GetBytes(wResp.Body.Bytes(), "output.0.content.0.text").String())
 }
 
+func TestGatewayVideoReadAccountOptInPreservesClientExecution(t *testing.T) {
+	acc := newOAuthVideoTestAccount(101, 1, nil)
+	acc.Extra = map[string]any{"codex_video_read_bridge": true}
+	h := newVideoRouteHarness(t, false, service.PlatformOpenAI, []service.Account{acc})
+	send := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer sk-video-alice")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.router.ServeHTTP(w, req)
+		return w
+	}
+	const body = `{
+        "model":"gpt-6.3-astra",
+        "tools":[{"type":"video_read","execution":"client"}],
+        "input":[{"type":"message","role":"user","content":[
+            {"type":"input_text","text":"Describe the clip"},
+            {"type":"input_video_reference","execution":"client","video_id":"clip"}
+        ]}]
+    }`
+	w := send(body)
+	require.Equal(t, http.StatusOK, w.Code, "%s", w.Body.String())
+	calls := h.upstream.snapshot()
+	require.Len(t, calls, 1)
+	require.Equal(t, "https://chatgpt.com/backend-api/codex/responses", calls[0].url)
+	require.Contains(t, string(calls[0].body), "input_video_reference")
+	require.Contains(t, string(calls[0].body), `"execution":"client"`)
+	for _, bad := range []string{
+		strings.Replace(body, "client", "server", 1),
+		strings.Replace(body, `"execution":"client","video_id"`, `"execution":"server","file_id"`, 1),
+		strings.Replace(body, `,"execution":"client"`, "", 1),
+	} {
+		w = send(bad)
+		require.Equal(t, http.StatusBadRequest, w.Code, "%s", w.Body.String())
+		require.Len(t, h.upstream.snapshot(), 1)
+	}
+}
+
 func TestGatewayVideoReadEndToEndLifecycleOwnershipAndMixedPool(t *testing.T) {
 	// Account 100 has higher priority (1) than OAuth account 101 (priority 2),
 	// verifying that video_read skips AccountTypeAPIKey and selects OAuth.

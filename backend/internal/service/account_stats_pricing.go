@@ -361,6 +361,9 @@ func applyAccountStatsCostWithTurns(
 		reasoningEffort = *usageLog.ReasoningEffort
 	}
 	platform := cs.GetGroupPlatform(ctx, groupID)
+	if platform == PlatformComposite {
+		platform = channelLookupPlatform(ctx, platform)
+	}
 
 	modelLower := strings.ToLower(model)
 	for _, rule := range channel.AccountStatsPricingRules {
