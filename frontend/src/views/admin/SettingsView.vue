@@ -911,6 +911,7 @@
                 >
                   <button
                     type="button"
+                    data-testid="save-rectifier-settings"
                     @click="saveRectifierSettings"
                     :disabled="rectifierSaving"
                     class="btn btn-primary btn-sm"

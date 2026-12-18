@@ -205,3 +205,54 @@ func TestForwardClaudeSignatureSessionPreservesOAuthResume(t *testing.T) {
 		require.Equal(t, 3, calls)
 	}
 }
+
+func TestRejectedThinkingDoesNotLearnFromFailed2xxRetry(t *testing.T) {
+	for _, tc := range []struct {
+		contentType, response string
+		stream                bool
+	}{
+		{"application/json", `{"truncated":`, false},
+		{"text/event-stream", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n", true},
+	} {
+		t.Run(tc.contentType, func(t *testing.T) {
+			cache := &signatureSessionTestCache{values: map[string]string{}}
+			svc := newForwardPartialUsageServiceForTest(nil)
+			repo := &gatewayForwardErrorPolicyRepoStub{}
+			svc.rateLimitService = NewRateLimitService(repo, nil, svc.cfg, nil, nil)
+			svc.cache = cache
+			svc.settingService = &SettingService{settingRepo: &gatewayTTLSettingRepo{data: map[string]string{
+				SettingKeyRectifierSettings: `{"enabled":true,"thinking_session_enabled":true,"apikey_signature_enabled":true}`,
+			}}}
+			calls := 0
+			svc.httpUpstream = &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
+				calls++
+				status, contentType, reply := http.StatusOK, tc.contentType, tc.response
+				if calls == 1 {
+					status, contentType, reply = http.StatusBadRequest, "application/json", `{"error":{"message":"messages.1.content.0: Invalid signature in thinking block"}}`
+				} else {
+					raw, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					require.Equal(t, "text", gjson.GetBytes(raw, "messages.1.content.0.type").Str)
+					require.Equal(t, "thinking", gjson.GetBytes(raw, "messages.1.content.1.type").Str)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+			}}
+			account := newAnthropicAPIKeyAccountForTest()
+			account.Extra["anthropic_passthrough"] = false
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Request.Header.Set("X-Claude-Code-Session-Id", "retry-session")
+			body := fmt.Sprintf(`{"model":"claude-sonnet-4-6","stream":%t,"max_tokens":2048,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"thinking","signature":"rejected","thinking":"bad"},{"type":"thinking","signature":"keep","thinking":"ok"}]},{"role":"user","content":"again"}]}`, tc.stream)
+			parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(body)), PlatformAnthropic)
+			require.NoError(t, err)
+			parsed.SessionContext = &SessionContext{APIKeyID: 1}
+			_, err = svc.Forward(t.Context(), c, account, parsed)
+			require.Error(t, err)
+			require.Equal(t, 2, calls)
+			require.Empty(t, cache.values)
+			if tc.stream {
+				require.Equal(t, 1, repo.overloadCalls)
+			}
+		})
+	}
+}

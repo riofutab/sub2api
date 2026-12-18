@@ -386,6 +386,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// block. Keep the rewrite local until the upstream accepts the wire body.
 	signatureCache, _ := s.cache.(ClaudeSignatureSessionCache)
 	signatureSession := ""
+	var recoveredFingerprint string
 	if signatureCache != nil && bytes.Contains(body, []byte(`"signature"`)) {
 		key := claudeSignatureSessionKey(c, clientMetadataUserID, parsed.SessionContext, account, reqModel)
 		if key != "" && s.thinkingSessionEnabled(ctx, account) {
@@ -508,9 +509,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 									return nil, err
 								}
 								if targeted && retryResp.StatusCode >= 200 && retryResp.StatusCode < 300 {
-									cacheCtx, cancel := context.WithTimeout(ctx, signatureSessionCacheTimeout)
-									_ = signatureCache.SetRejectedThinkingBlock(cacheCtx, signatureSession, fingerprint, time.Hour)
-									cancel()
+									recoveredFingerprint = fingerprint
 								}
 								logger.LegacyPrintf("service.gateway", "Account %d: thinking block retry succeeded (blocks downgraded)", account.ID)
 								resp = retryResp
@@ -946,6 +945,14 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	// A 2xx header can still precede an SSE error or a malformed response.
+	// Only remember a repair after the response itself completed successfully.
+	if recoveredFingerprint != "" && !clientDisconnect {
+		cacheCtx, cancel := context.WithTimeout(ctx, signatureSessionCacheTimeout)
+		_ = signatureCache.SetRejectedThinkingBlock(cacheCtx, signatureSession, recoveredFingerprint, time.Hour)
+		cancel()
 	}
 
 	return &ForwardResult{
