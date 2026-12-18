@@ -1,9 +1,10 @@
 package service
 
 import (
-	"github.com/tidwall/gjson"
 	"net/http"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
 
 // This signal is internal to an uncommitted, eligible HTTP streaming attempt.
@@ -23,13 +24,19 @@ func isOpenAIInvalidEncryptedContentError(code, message string) bool {
 	return code == "invalid_encrypted_content" || (code == "thinking_signature_invalid" &&
 		strings.Contains(message, "The encrypted content") && strings.Contains(message, "could not be verified") &&
 		strings.Contains(message, "could not be decrypted or parsed")) ||
-		openAIEncryptedContentHydrationFailedMessage(message)
+		openAIEncryptedContentHydrationFailedMessage(message) ||
+		(code == "" && isOpenAIInvalidEncryptedReasoningMessage(message))
 }
 
 // isOpenAIInvalidEncryptedContentHTTPError 是 HTTP 400 响应上的同一判定，错误码取自响应体。
 func isOpenAIInvalidEncryptedContentHTTPError(statusCode int, upstreamMsg string, body []byte) bool {
-	return statusCode == http.StatusBadRequest &&
-		isOpenAIInvalidEncryptedContentError(strings.TrimSpace(extractUpstreamErrorCode(body)), upstreamMsg)
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	if strings.TrimSpace(upstreamMsg) == "" {
+		upstreamMsg = extractUpstreamErrorMessage(body)
+	}
+	return isOpenAIInvalidEncryptedContentError(strings.TrimSpace(extractUpstreamErrorCode(body)), upstreamMsg)
 }
 
 // openAIRequestHasUnhydratableEncryptedContent 判断请求是否带可在 invalid_encrypted_content
@@ -77,4 +84,9 @@ func openAIRequestHasEncryptedReasoning(body []byte) bool {
 		}
 	}
 	return false
+}
+
+// 一些中继仅在错误消息里说明加密推理失效，已有明确错误码时仍按错误码处理。
+func isOpenAIInvalidEncryptedReasoningMessage(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "invalid encrypted reasoning")
 }

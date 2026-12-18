@@ -361,6 +361,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	httpOAuth401RecoveryTried := false
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	invalidEncryptedReasoningRetried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	var resp *http.Response
 	var usage *OpenAIUsage
@@ -423,6 +424,17 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				continue
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
+			// 会话在其他账号（如 OAuth）产生的 encrypted reasoning 被 failover 带到本
+			// 透传账号时，上游无法解密并确定性返回 400；剥离加密 reasoning 输入项后
+			// 在同一账号重试一次，避免同一会话在粘性绑定下持续失败。
+			if !invalidEncryptedReasoningRetried && isOpenAIInvalidEncryptedContentHTTPError(resp.StatusCode, upstreamMsg, probeBody) {
+				if sanitized, changed, sanitizeErr := SanitizeOpenAICrossModeFailoverReasoning(body); sanitizeErr == nil && changed {
+					invalidEncryptedReasoningRetried = true
+					body = sanitized
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once after invalid encrypted reasoning with encrypted reasoning items dropped (account: %s)", account.Name)
+					continue
+				}
+			}
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 				c, account, requestedModel, body, resp.StatusCode, upstreamMsg, probeBody, compactModelFallbackRetried,
 			); retry {
