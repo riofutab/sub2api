@@ -56,7 +56,7 @@ func TestChatPreambleRetry(t *testing.T) {
 		{name: "text already emitted is not replayed", first: chatRetryCreated + `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n" + chatRetryOverload, wantAttempts: 1, wantStatus: 200, wantText: "partial"},
 		{name: "reasoning already emitted is not replayed", first: chatRetryCreated + `data: {"type":"response.reasoning_summary_text.delta","delta":"thinking"}` + "\n\n" + chatRetryOverload, wantAttempts: 1, wantStatus: 200, wantText: "thinking"},
 		{name: "tool call already emitted is not replayed", first: chatRetryCreated + `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":""}}` + "\n\n" + chatRetryOverload, wantAttempts: 1, wantStatus: 200, wantText: "call_1"},
-		{name: "invalid input is not retried", first: chatRetryCreated + `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded","message":"input exceeds the context window"}}}` + "\n\n", wantAttempts: 1, wantStatus: 502, wantText: "context window"},
+		{name: "invalid input is not retried", first: chatRetryCreated + `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded","message":"input exceeds the context window"}}}` + "\n\n", wantAttempts: 1, wantStatus: http.StatusBadRequest, wantText: "context window"},
 		{name: "canceled client is not retried", first: chatRetryCreated + chatRetryOverload, wantAttempts: 1, cancel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,6 +78,10 @@ func TestChatPreambleRetry(t *testing.T) {
 			}
 			require.Equal(t, tc.wantStatus, rec.Code)
 			require.Contains(t, rec.Body.String(), tc.wantText)
+			if tc.wantStatus == http.StatusBadRequest {
+				require.Contains(t, rec.Body.String(), "invalid_request_error")
+				require.True(t, service.IsOpsRequestScopedError(c), "input errors must not count against account health")
+			}
 			if tc.wantAttempts > 1 {
 				require.Equal(t, upstream.accountIDs[0], upstream.accountIDs[1], "capacity retries must stay on the same account first")
 				require.NotContains(t, rec.Body.String(), "overloaded")

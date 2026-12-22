@@ -182,12 +182,14 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		if rejection := s.anthropicFastRejection(ctx, c, account, resp.StatusCode, resp.Header, respBody); rejection != nil {
 			return nil, rejection
 		}
+		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
+
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false
-		if s.rateLimitService != nil {
+		if !safeguardHit && s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) {
+		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode)) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -230,7 +232,14 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		}
 
 		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
-		writeGatewayCCError(c, statusCode, "server_error", message)
+		if account != nil && account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, respBody) && upstreamMsg != "" {
+			statusCode, message = http.StatusBadRequest, upstreamMsg
+		}
+		errType := "server_error"
+		if statusCode == http.StatusBadRequest && GetOpsCyberPolicy(c) != nil {
+			errType = "invalid_request_error"
+		}
+		writeGatewayCCError(c, statusCode, errType, message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -248,6 +257,26 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		var sseErr *sseStreamErrorEventError
 		switch {
 		case errors.As(handleErr, &sseErr):
+			var partialUsage *ClaudeUsage
+			if result != nil {
+				partialUsage = &result.Usage
+			} else if sseErr.ObservedUsage != nil {
+				partialUsage = sseErr.ObservedUsage
+			}
+			if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(sseErr.RawData), partialUsage) {
+				msg := ""
+				if mark := GetOpsCyberPolicy(c); mark != nil {
+					msg = mark.Message
+				}
+				if msg == "" {
+					msg = "Request blocked by upstream safeguards"
+				}
+				setOpsUpstreamError(c, http.StatusBadRequest, msg, truncateString(sseErr.RawData, 2048))
+				if c.Writer.Size() == writerSizeBeforeStream {
+					writeGatewayCCError(c, http.StatusBadRequest, "invalid_request_error", msg)
+				}
+				return result, fmt.Errorf("claude safeguard: %s", msg)
+			}
 			return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, mappedModel, c.Writer.Size() != writerSizeBeforeStream)
 		case errors.Is(handleErr, errAnthropicNativeStreamIdle) && s.rateLimitService != nil:
 			s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
@@ -259,6 +288,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		}
 	}
 
+	if result != nil {
+		UpdateOpsCyberPolicyUsage(c, result.Usage.InputTokens+result.Usage.CacheCreationInputTokens+result.Usage.CacheReadInputTokens, result.Usage.OutputTokens)
+	}
 	return result, handleErr
 }
 
@@ -350,6 +382,7 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		}
 
 		observer.ObserveAnthropic([]byte(payload))
+		MarkClaudeRefusalPayload(c, "", []byte(payload), &usage)
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
 			break
@@ -405,7 +438,11 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		if failure.errType == "stream_incomplete" && !usage.hasObservedTokens() && !c.Writer.Written() && !IsResponseCommitted(c) {
 			return nil, errCCBufferedIncompleteResponse
 		}
-		writeGatewayCCError(c, http.StatusBadGateway, "server_error", failure.message)
+		statusCode, errType := http.StatusBadGateway, "server_error"
+		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
+			statusCode, errType = http.StatusBadRequest, "invalid_request_error"
+		}
+		writeGatewayCCError(c, statusCode, errType, failure.message)
 		return &ForwardResult{
 			UpstreamResponseModel:         observer.Model(),
 			UpstreamResponseModelConflict: observer.Conflict(),
@@ -629,6 +666,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 			ccState.IncludeUsage = ccState.IncludeUsage || anthropicChatStreamHasUsage(&event, string(payload))
 
 			observer.ObserveAnthropic(payload)
+			MarkClaudeRefusalPayload(c, "", payload, &usage)
 			stream.observe(&event, string(payload))
 			if stream.upstreamErrType != "" {
 				break
@@ -671,9 +709,25 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 }
 
 // writeGatewayCCError writes an error in OpenAI Chat Completions format for
-// the Anthropic-upstream CC forwarding path.
+// the Anthropic-upstream CC forwarding path. When a slot-wait keepalive has
+// already committed HTTP 200 text/event-stream headers, emit an SSE error
+// data frame instead of raw JSON.
 func writeGatewayCCError(c *gin.Context, statusCode int, errType, message string) {
 	MarkResponseCommitted(c)
+	if gatewaySSEStarted(c) {
+		MarkOpsStreamError(c, errType, message, statusCode)
+		payload, err := json.Marshal(gin.H{
+			"error": gin.H{
+				"type":    errType,
+				"message": message,
+			},
+		})
+		if err == nil {
+			_, _ = io.WriteString(c.Writer, "data: "+string(payload)+"\n\n")
+			c.Writer.Flush()
+		}
+		return
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    errType,

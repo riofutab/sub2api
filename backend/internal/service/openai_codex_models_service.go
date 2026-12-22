@@ -159,6 +159,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 		nil,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		s.channelService.modelListingFilter(ctx, group.ID),
 		false,
 	)
 	if err != nil {
@@ -205,6 +206,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		configuredModels,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		s.channelService.modelListingFilter(ctx, group.ID),
 		group.CodexModelsManifestConfig.KeepHiddenAutoModes,
 	)
 	if err != nil {
@@ -1521,6 +1523,7 @@ func mergeConfiguredCodexModelsManifest(
 	configuredModels []string,
 	selectedModels []string,
 	filterBySelection bool,
+	channelFilter ChannelModelFilter,
 	keepHiddenAutoModes bool,
 ) ([]byte, bool, error) {
 	var envelope map[string]json.RawMessage
@@ -1541,6 +1544,9 @@ func mergeConfiguredCodexModelsManifest(
 	}
 	// 白名单条目匹配统一走 GroupModelAllowlist.Allows（通配条目按前缀展开）。
 	allowlist := GroupModelAllowlist{Enabled: filterBySelection, Models: selectedModels}
+	allowed := func(id string) bool {
+		return (!filterBySelection || allowlist.Allows(id)) && (channelFilter == nil || channelFilter(id))
+	}
 	seen := make(map[string]struct{}, len(upstreamModels)+len(configuredModels))
 	merged := make([]json.RawMessage, 0, len(upstreamModels)+len(configuredModels))
 	changed := false
@@ -1549,7 +1555,7 @@ func mergeConfiguredCodexModelsManifest(
 			Slug string `json:"slug"`
 		}
 		if err := json.Unmarshal(rawModel, &descriptor); err != nil || strings.TrimSpace(descriptor.Slug) == "" {
-			if filterBySelection {
+			if filterBySelection || channelFilter != nil {
 				changed = true
 				continue
 			}
@@ -1561,7 +1567,7 @@ func mergeConfiguredCodexModelsManifest(
 			changed = true
 			continue
 		}
-		if filterBySelection && !allowlist.Allows(descriptor.Slug) {
+		if !allowed(descriptor.Slug) {
 			changed = true
 			continue
 		}
@@ -1595,7 +1601,7 @@ func mergeConfiguredCodexModelsManifest(
 		if isCodexDedicatedMediaModel(modelID) {
 			continue
 		}
-		if filterBySelection && !allowlist.Allows(modelID) {
+		if !allowed(modelID) {
 			continue
 		}
 		if strings.HasPrefix(modelID, codexAutoModelPrefix) {

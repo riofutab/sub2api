@@ -191,8 +191,12 @@ func choiceKey(choices []decisions.Choice, index int) string {
 // ToDecisions supports string state and string-only criteria. Structured state,
 // rich rubrics, and unknown request fields have no lossless Decisions equivalent.
 func ToDecisions(body []byte) ([]byte, error) {
-	if _, err := typesafe.ValidateSystemOneRequest(body); err != nil {
+	model, err := typesafe.ValidateSystemOneRequest(body)
+	if err != nil {
 		return nil, err
+	}
+	if model != typesafe.JevLatestModel {
+		return nil, reject("only %s can be mapped to Decisions", typesafe.JevLatestModel)
 	}
 	root, err := object(body, "model", "state", "questions", "stream")
 	if err != nil {

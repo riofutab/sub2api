@@ -72,7 +72,7 @@ func TestSSEReaderGoroutinesRecoverPanic(t *testing.T) {
 		svc := &OpenAIGatewayService{cfg: baseCfg}
 		c, _, resp := newPanickingSSEContextAndResponse("/v1/messages")
 		acct := &Account{ID: 4, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
-		_, _, _, _, err := svc.readOpenAICompatBufferedTerminal(resp, c, acct, "test", "req-1")
+		_, _, _, _, _, _, err := svc.readOpenAICompatBufferedTerminal(resp, c, acct, "test", "req-1")
 		require.ErrorIs(t, err, errOpenAISSEPanic)
 		require.Equal(t, errOpenAISSEPanic, err)
 		var bufferedErr *openAICompatBufferedReadError

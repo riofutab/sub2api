@@ -2,19 +2,19 @@ package service
 
 import "sort"
 
-// jsonSpanEdit replaces body[start:end] with data. Spans are absolute byte
+// bodySpanEdit replaces body[start:end] with data. Spans are absolute byte
 // offsets into the original body; edits are sorted before applying so callers
 // can append them in whatever order they discover them.
-type jsonSpanEdit struct {
+type bodySpanEdit struct {
 	start int
 	end   int
 	data  []byte
 }
 
-// applyJSONSpanEdits materializes all edits in one pass. It returns ok=false
+// applyBodySpanEdits materializes all edits in one pass. It returns ok=false
 // when any span is out of range or overlapping, in which case the caller keeps
 // the original body: a malformed edit plan must never produce corrupted JSON.
-func applyJSONSpanEdits(body []byte, edits []jsonSpanEdit) ([]byte, bool) {
+func applyBodySpanEdits(body []byte, edits []bodySpanEdit) ([]byte, bool) {
 	if len(edits) == 0 {
 		return body, false
 	}

@@ -25,33 +25,78 @@ type SystemOneUpstreamError struct {
 	StatusCode int
 }
 
-const TypeSafeCredentialRejectedReason GatewayFailureReason = "typesafe_api_key_rejected"
-
-func (e *SystemOneUpstreamError) Error() string {
-	return fmt.Sprintf("typesafe upstream rejected request with status %d", e.StatusCode)
+// SystemOnePricingError marks a System One request whose billing candidates have
+// no pricing on the billing resolution chain (group → channel → LiteLLM → fallback).
+// The gateway must answer it with HTTP 400 before any upstream I/O and must not
+// fail over or change account state.
+type SystemOnePricingError struct {
+	Model string
 }
 
-func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, account *Account, body []byte) (*SystemOneForwardResult, error) {
+func (e *SystemOnePricingError) Error() string {
+	return fmt.Sprintf("model %q has no pricing configured and cannot be billed: configure model pricing (base, group or channel) or adjust the account model_mapping/allowed_models", e.Model)
+}
+
+const SystemOneCredentialRejectedReason GatewayFailureReason = "systemone_api_key_rejected"
+
+func (e *SystemOneUpstreamError) Error() string {
+	return fmt.Sprintf("system one upstream rejected request with status %d", e.StatusCode)
+}
+
+// Preflight the same public and outbound pricing candidates used by
+// recordUsageBillingModel, using the authenticated group's frozen pricing.
+func (s *GatewayService) systemOneModelPricingError(ctx context.Context, requestedModel, mappedModel string) *SystemOnePricingError {
+	if s == nil || s.resolver == nil {
+		return nil
+	}
+	input := PricingInput{Group: gatewayTokenRequestBillingGroupFromContext(ctx)}
+	if input.Group != nil {
+		input.GroupID = &input.Group.ID
+	}
+	for _, model := range []string{requestedModel, mappedModel} {
+		if model == "" || model == input.Model {
+			continue
+		}
+		input.Model = model
+		resolved := s.resolver.Resolve(ctx, input)
+		if resolved != nil && (resolved.Mode != BillingModeToken || s.resolver.GetIntervalPricing(resolved, 1) != nil) {
+			return nil
+		}
+	}
+	return &SystemOnePricingError{Model: requestedModel}
+}
+
+func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, account *Account, body []byte, requestedModel string) (*SystemOneForwardResult, error) {
 	started := time.Now()
-	if account == nil || !account.IsTypeSafe() || account.Type != AccountTypeAPIKey {
-		return nil, errors.New("invalid typesafe account")
+	if account == nil || ctx == nil {
+		return nil, errors.New("invalid system one account")
 	}
-	key := account.GetTypeSafeAPIKey()
+	// An account can be refreshed while waiting for a slot. Recheck the same
+	// platform, protocol and public alias ownership gates used by selection.
+	if _, scoped := systemOneTarget(ctx); !scoped {
+		ctx = WithSystemOneTarget(ctx, account.Platform)
+	}
+	if !s.isModelSupportedByAccountWithContext(ctx, account, requestedModel) {
+		return nil, errors.New("invalid system one account")
+	}
+	key := account.GetSystemOneAPIKey()
 	if key == "" {
-		return nil, errors.New("typesafe api key is missing")
+		return nil, errors.New("system one api key is missing")
 	}
-	baseURL, err := s.validateUpstreamBaseURL(account.GetTypeSafeBaseURL())
+	baseURL, err := s.validateUpstreamBaseURL(account.GetSystemOneBaseURL())
 	if err != nil {
 		return nil, err
 	}
-	mappedModel := firstNonEmpty(account.GetMappedModel(typesafe.JevLatestModel), typesafe.JevLatestModel)
-	var upstreamModel string
-	if mappedModel != typesafe.JevLatestModel {
+	mappedModel := firstNonEmpty(account.GetMappedModel(requestedModel), requestedModel)
+	if pricingErr := s.systemOneModelPricingError(ctx, requestedModel, mappedModel); pricingErr != nil {
+		setOpsUpstreamError(c, http.StatusBadRequest, pricingErr.Error(), "")
+		return nil, pricingErr
+	}
+	if mappedModel != requestedModel {
 		body, err = sjson.SetBytes(body, "model", mappedModel)
 		if err != nil {
-			return nil, fmt.Errorf("apply TypeSafe account model mapping: %w", err)
+			return nil, fmt.Errorf("apply System One account model mapping: %w", err)
 		}
-		upstreamModel = mappedModel
 	}
 	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, key, body)
 	if err != nil {
@@ -59,7 +104,7 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	}
 	upstreamURL := req.URL.Scheme + "://" + req.URL.Host + req.URL.Path
 	proxyURL := AccountProxyURLFailClosed(account)
-	SetOpsUpstreamModel(c, upstreamModel)
+	SetOpsUpstreamModel(c, mappedModel)
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
 		return nil, s.handleUpstreamTransportError(ctx, c, account, err, OpsUpstreamErrorEvent{
@@ -70,7 +115,7 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL)
+		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL, requestedModel)
 	}
 
 	decoded, err := typesafe.DecodeSystemOneResponse(resp.Body)
@@ -98,8 +143,8 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 			RequestID:             resp.Header.Get("x-request-id"),
 			UpstreamHeaders:       resp.Header.Clone(),
 			Usage:                 ClaudeUsage{InputTokens: decoded.Usage.InputTokens, OutputTokens: decoded.Usage.OutputTokens},
-			Model:                 typesafe.JevLatestModel,
-			UpstreamModel:         upstreamModel,
+			Model:                 requestedModel,
+			UpstreamModel:         mappedModel,
 			UpstreamResponseModel: decoded.Model,
 			Duration:              time.Since(started),
 		},
@@ -127,7 +172,7 @@ func IsSystemOneRequestErrorStatus(status int) bool {
 // goes through the account error policy (custom error codes, temporary
 // unschedulable rules, pool mode) and fails over when the status is retryable
 // or the policy took the account out of rotation.
-func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL string) error {
+func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL string, requestedModel string) error {
 	respBody, _ := s.readUpstreamErrorBody(resp)
 	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
@@ -152,7 +197,7 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 
 	shouldDisable := false
 	if s.rateLimitService != nil {
-		shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, typesafe.JevLatestModel)
+		shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, requestedModel)
 	}
 	if !shouldDisable && !s.shouldFailoverUpstreamError(resp.StatusCode) {
 		appendOpsUpstreamError(c, event)
@@ -170,7 +215,7 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 	if resp.StatusCode == http.StatusUnauthorized {
 		failoverErr.Stage = GatewayFailureStageAccountAuth
 		failoverErr.Scope = GatewayFailureScopeAccount
-		failoverErr.Reason = TypeSafeCredentialRejectedReason
+		failoverErr.Reason = SystemOneCredentialRejectedReason
 		failoverErr.NextAccountAction = NextAccountRetry
 	}
 	return failoverErr

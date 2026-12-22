@@ -649,6 +649,10 @@ func (s *ChannelService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 // resolveMapping 基于已查找的渠道信息解析模型映射。
 // antigravity 分组依次尝试所有匹配平台，确保跨平台同名映射各自独立。
 func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappingResult {
+	return resolveMappingForPlatform(lk, groupID, lk.platform, model)
+}
+
+func resolveMappingForPlatform(lk *channelLookup, groupID int64, platform, model string) ChannelMappingResult {
 	// lk.channel 来自已装填的缓存，BillingModelSource 已在 populateChannelCache 阶段归一化，
 	// 这里无需重复兜底。
 	result := ChannelMappingResult{
@@ -658,7 +662,7 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 	}
 
 	modelLower := strings.ToLower(model)
-	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower); mapped != "" {
+	if mapped := lookupMappingAcrossPlatforms(lk.cache, groupID, platform, modelLower); mapped != "" {
 		result.MappedModel = mapped
 		result.Mapped = true
 	}
@@ -669,15 +673,23 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 // checkRestricted 基于已查找的渠道信息检查模型是否被限制。
 // 只在本平台的定价列表中查找。
 func checkRestricted(lk *channelLookup, groupID int64, model string) bool {
+	return checkRestrictedForPlatform(lk, groupID, lk.platform, model)
+}
+
+func checkRestrictedForPlatform(lk *channelLookup, groupID int64, platform, model string) bool {
 	if !lk.channel.RestrictModels {
 		return false
 	}
-	modelLower := strings.ToLower(model)
-	// 使用与查找定价相同的跨平台逻辑
-	if lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower) != nil {
+	// 与 ModelPricingResolver.lookupChannelPricingNormalized 保持一致，先查字面名，
+	// 再尝试已知 Codex 变体的基名。自定义模型的 :tag 是名称的一部分。
+	if lookupPricingAcrossPlatforms(lk.cache, groupID, platform, model) != nil {
 		return false
 	}
-	return true
+	normalized := normalizeKnownOpenAICodexModel(model)
+	if normalized == "" || strings.EqualFold(normalized, strings.TrimSpace(model)) {
+		return true
+	}
+	return lookupPricingAcrossPlatforms(lk.cache, groupID, platform, normalized) == nil
 }
 
 // ReplaceModelInBody 替换请求体 JSON 中的 model 字段。

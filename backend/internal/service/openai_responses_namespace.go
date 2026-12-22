@@ -273,8 +273,8 @@ func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, erro
 	if err != nil {
 		return body, fmt.Errorf("encode OpenAI namespace tools: %w", err)
 	}
-	edits := make([]jsonSpanEdit, 0, 4)
-	edits = append(edits, jsonSpanEdit{
+	edits := make([]bodySpanEdit, 0, 4)
+	edits = append(edits, bodySpanEdit{
 		start: toolsResult.Index,
 		end:   toolsResult.Index + len(toolsResult.Raw),
 		data:  rebuiltTools,
@@ -298,7 +298,7 @@ func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, erro
 			if err != nil {
 				return true
 			}
-			edits = append(edits, jsonSpanEdit{
+			edits = append(edits, bodySpanEdit{
 				start: item.Index,
 				end:   item.Index + len(item.Raw),
 				data:  encoded,
@@ -322,7 +322,7 @@ func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, erro
 				}
 			}
 			if replacement != nil {
-				edits = append(edits, jsonSpanEdit{
+				edits = append(edits, bodySpanEdit{
 					start: choice.Index,
 					end:   choice.Index + len(choice.Raw),
 					data:  replacement,
@@ -331,7 +331,7 @@ func flattenOpenAIResponsesNamespaces(c *gin.Context, body []byte) ([]byte, erro
 		}
 	}
 
-	out, ok := applyJSONSpanEdits(body, edits)
+	out, ok := applyBodySpanEdits(body, edits)
 	if !ok {
 		// The edit plan did not line up with the body; keep the original request
 		// rather than forwarding corrupted JSON.

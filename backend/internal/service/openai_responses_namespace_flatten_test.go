@@ -89,22 +89,22 @@ func TestFlattenOpenAIResponsesNamespacesLeavesNonNamespaceBodiesByteExact(t *te
 func TestApplyJSONSpanEdits(t *testing.T) {
 	body := []byte(`{"a":1,"b":2,"c":3}`)
 
-	out, ok := applyJSONSpanEdits(body, []jsonSpanEdit{
+	out, ok := applyBodySpanEdits(body, []bodySpanEdit{
 		{start: 17, end: 18, data: []byte(`9`)}, // "3" -> 9
 		{start: 11, end: 12, data: []byte(`8`)}, // "2" -> 8
 	})
 	require.True(t, ok)
 	require.Equal(t, `{"a":1,"b":8,"c":9}`, string(out))
 
-	_, ok = applyJSONSpanEdits(body, []jsonSpanEdit{
+	_, ok = applyBodySpanEdits(body, []bodySpanEdit{
 		{start: 11, end: 13, data: []byte(`8`)},
 		{start: 12, end: 14, data: []byte(`8`)},
 	})
 	require.False(t, ok, "overlapping spans must be rejected")
 
-	_, ok = applyJSONSpanEdits(body, []jsonSpanEdit{{start: 0, end: len(body) + 1, data: nil}})
+	_, ok = applyBodySpanEdits(body, []bodySpanEdit{{start: 0, end: len(body) + 1, data: nil}})
 	require.False(t, ok, "out-of-range spans must be rejected")
 
-	_, ok = applyJSONSpanEdits(body, nil)
+	_, ok = applyBodySpanEdits(body, nil)
 	require.False(t, ok)
 }

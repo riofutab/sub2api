@@ -36,6 +36,7 @@ func TestRejectNonrepresentable(t *testing.T) {
 		require.ErrorIs(t, err, ErrNonrepresentable)
 	}
 	for _, b := range []string{
+		`{"model":"clef-2","state":"hi","questions":{"q":{"type":"noul","instructions":"x"}}}`,
 		`{"model":"jev-latest","state":{"nested":"hi"},"questions":{"q":{"type":"noul","instructions":"x"}}}`,
 		`{"model":"jev-latest","state":"hi","questions":{"q":{"type":"noul","instructions":"x","criteria":{"true":"yes"}}}}`,
 		`{"model":"jev-latest","state":"hi","questions":{"q":{"type":"noul","instructions":"x"}},"unexpected":true}`,

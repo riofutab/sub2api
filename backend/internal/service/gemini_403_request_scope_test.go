@@ -66,6 +66,16 @@ type gemini403ScopeForwarder struct {
 
 var gemini403ScopeForwarders = []gemini403ScopeForwarder{
 	{
+		name: "interactions",
+		path: "/v1beta/interactions",
+		body: []byte(`{"model":"gemini-2.5-flash","input":"hello"}`),
+		forward: func(t *testing.T, svc *GeminiMessagesCompatService, c *gin.Context, account *Account) (*ForwardResult, error) {
+			t.Helper()
+			result, _, err := svc.ForwardInteractions(t.Context(), c, account, "gemini-2.5-flash", false, []byte(`{"model":"gemini-2.5-flash","input":"hello"}`))
+			return result, err
+		},
+	},
+	{
 		name: "native",
 		path: gemini403ScopeNativePath,
 		body: []byte(gemini403ScopeNativeBody),

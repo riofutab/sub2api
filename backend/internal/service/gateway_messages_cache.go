@@ -26,7 +26,7 @@ func stripMessageCacheControl(body []byte) []byte {
 	if !messages.IsArray() {
 		return body
 	}
-	edits := make([]jsonSpanEdit, 0, 4)
+	var edits []jsonSpanEdit
 	messages.ForEach(func(_, msg gjson.Result) bool {
 		content := msg.Get("content")
 		if !content.IsArray() {
@@ -36,20 +36,11 @@ func stripMessageCacheControl(body []byte) []byte {
 			if !block.IsObject() || !block.Get("cache_control").Exists() {
 				return true
 			}
-			var decoded map[string]any
-			if err := json.Unmarshal([]byte(block.Raw), &decoded); err != nil {
-				return true
+			if cleaned, err := sjson.Delete(block.Raw, "cache_control"); err == nil && cleaned != block.Raw {
+				if edit, ok := newJSONSpanEdit(block, cleaned); ok {
+					edits = append(edits, edit)
+				}
 			}
-			delete(decoded, "cache_control")
-			encoded, err := marshalOpenAIUpstreamJSON(decoded)
-			if err != nil {
-				return true
-			}
-			edits = append(edits, jsonSpanEdit{
-				start: block.Index,
-				end:   block.Index + len(block.Raw),
-				data:  encoded,
-			})
 			return true
 		})
 		return true
