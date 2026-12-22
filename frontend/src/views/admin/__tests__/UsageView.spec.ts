@@ -193,6 +193,22 @@ describe('admin UsageView route filters', () => {
     vi.useRealTimers()
   })
 
+  it('marks the fast list total as a lower bound and clears it on the last page', async () => {
+    list.mockResolvedValueOnce({ items: [], total: 21, pages: 2, total_is_lower_bound: true })
+      .mockResolvedValueOnce({ items: [], total: 37, pages: 2 })
+    const wrapper = mountRouteFilteredUsageView()
+    await flushPromises()
+    const pagination = wrapper.getComponent({ name: 'Pagination' })
+    expect(pagination.props('totalIsLowerBound')).toBe(true)
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ exact_total: false }), expect.anything())
+
+    pagination.vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(pagination.props('total')).toBe(37)
+    expect(pagination.props('totalIsLowerBound')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('uses the ranking cutoff across delayed requests, filter changes and errors until refresh', async () => {
     vi.setSystemTime(new Date('2026-08-05T00:01:59.990Z'))
     const range = { period: '24h', as_of: '2026-08-04T23:57:00.000Z' }

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -48,6 +49,73 @@ func newTestGinContextWithRequest() *gin.Context {
 	c := newTestGinContext()
 	c.Request = httptest.NewRequest(http.MethodPost, "/test", nil)
 	return c
+}
+
+func TestCompositeNoAccountRuleKeepsOtherClassifications(t *testing.T) {
+	group := &service.Group{Platform: service.PlatformComposite}
+	apiKey := &service.APIKey{Group: group}
+	status := http.StatusBadRequest
+	message := "No upstream account is currently available for this model."
+	responses := service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{
+		{Enabled: true, Priority: 1, MatchMode: model.MatchModeAll, ErrorCodes: []int{503}, ResponseCode: &status},
+		{Enabled: true, Priority: 2, MatchMode: model.MatchModeAll, Keywords: []string{"composite_no_available_accounts"},
+			Platforms: []string{service.PlatformZhipu}, ResponseCode: &status, CustomMessage: &message},
+	}}, nil)
+
+	for _, tt := range []struct {
+		name         string
+		selectionErr error
+		status       int
+		wantRewrite  bool
+	}{
+		{"matches resolved platform", fmt.Errorf("%w: private detail", service.ErrNoAvailableAccounts), http.StatusServiceUnavailable, true},
+		{"empty selection", nil, http.StatusServiceUnavailable, true},
+		{"scheduler lookup failure", fmt.Errorf("account store unavailable"), http.StatusServiceUnavailable, false},
+		{"unsupported model", service.ErrNoAvailableAccounts, http.StatusNotFound, false},
+		{"already classified as rate limited", service.ErrNoAvailableAccounts, http.StatusTooManyRequests, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestGinContextWithRequest()
+			ctx := service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformZhipu)
+			c.Request = c.Request.WithContext(ctx)
+			service.BindErrorPassthroughService(c, responses)
+			original := noAccountErrorClassification{Status: tt.status, Message: "default message", RetryAfterSeconds: 30}
+			original.applyRetryAfter(c)
+			got := customizeCompositeNoAccountResponse(c, apiKey, tt.selectionErr, original)
+			if tt.wantRewrite {
+				require.Equal(t, status, got.Status)
+				require.Equal(t, message, got.Message)
+				require.Empty(t, c.Writer.Header().Get("Retry-After"))
+				return
+			}
+			require.Equal(t, original, got)
+		})
+	}
+}
+
+func TestCompositeNoAccountRulePassthroughKeepsSchedulerDetailsPrivate(t *testing.T) {
+	c := newTestGinContextWithRequest()
+	ctx := service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformAnthropic)
+	c.Request = c.Request.WithContext(ctx)
+	status := http.StatusTooManyRequests
+	responses := service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{{
+		Enabled: true, MatchMode: model.MatchModeAll, Keywords: []string{"COMPOSITE_NO_AVAILABLE_ACCOUNTS"},
+		PassthroughBody: true, ResponseCode: &status, SkipMonitoring: true,
+	}}}, nil)
+	service.BindErrorPassthroughService(c, responses)
+	selectionErr := fmt.Errorf("%w: private detail", service.ErrNoAvailableAccounts)
+	original := noAccountErrorClassification{Status: http.StatusServiceUnavailable, Message: "Service temporarily unavailable", RetryAfterSeconds: 30}
+	original.applyRetryAfter(c)
+	apiKey := &service.APIKey{Group: &service.Group{Platform: service.PlatformAnthropic}}
+	require.Equal(t, original, customizeCompositeNoAccountResponse(c, apiKey, selectionErr, original))
+	require.False(t, c.GetBool(service.OpsSkipPassthroughKey))
+
+	apiKey.Group.Platform = service.PlatformComposite
+	got := customizeCompositeNoAccountResponse(c, apiKey, selectionErr, original)
+	require.Equal(t, status, got.Status)
+	require.Equal(t, original.Message, got.Message)
+	require.Equal(t, "30", c.Writer.Header().Get("Retry-After"))
+	require.True(t, c.GetBool(service.OpsSkipPassthroughKey))
 }
 
 func TestClassifyNoAccountError_NilDiagnoser_Falls503(t *testing.T) {

@@ -38,7 +38,7 @@ func TestMiniMaxCNQuotaRejectsMissingWindows(t *testing.T) {
 }
 
 func TestMiniMaxCNQuotaURL(t *testing.T) {
-	require.Equal(t, "https://www.minimax.cn/v1/token_plan/remains", minimaxQuotaURL("https://api.minimax.cn/anthropic"))
+	require.Equal(t, "https://api.minimax.cn/backend/account/token_plan/remains_percent", minimaxQuotaURL("https://api.minimax.cn/anthropic"))
 }
 
 func TestMiniMaxCNQuotaRequestAndPersistence(t *testing.T) {
@@ -49,13 +49,13 @@ func TestMiniMaxCNQuotaRequestAndPersistence(t *testing.T) {
 		Body:       io.NopCloser(strings.NewReader(`{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_remaining_percent":75,"current_weekly_status":1,"current_weekly_remaining_percent":90}]}`)),
 	}}}
 	repo := &cnBalanceProbeRepo{account: a}
-	s := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("www.minimax.cn"))
+	s := NewCNProviderQuotaService(repo, nil, upstream, cnProbeAllowlistConfig("api.minimax.cn"))
 	result, err := s.QueryUsageForAccount(context.Background(), a)
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.True(t, result.Persisted)
 	require.Len(t, upstream.requests, 1)
-	require.Equal(t, "https://www.minimax.cn/v1/token_plan/remains", upstream.requests[0].URL.String())
+	require.Equal(t, "https://api.minimax.cn/backend/account/token_plan/remains_percent", upstream.requests[0].URL.String())
 	require.Equal(t, "Bearer sk-test", upstream.requests[0].Header.Get("Authorization"))
 	require.Len(t, result.Tiers, 2)
 	require.Equal(t, 25.0, result.Tiers[0].UsedPercent)
@@ -68,7 +68,7 @@ func TestMiniMaxCNQuotaRejectsBlockedEndpoint(t *testing.T) {
 	a := codingAccount(PlatformMiniMax)
 	a.Credentials["base_url"] = "https://api.minimax.cn/v1"
 	upstream := &recordingHTTPUpstream{}
-	s := NewCNProviderQuotaService(&cnBalanceProbeRepo{account: a}, nil, upstream, cnProbeAllowlistConfig("api.minimax.cn"))
+	s := NewCNProviderQuotaService(&cnBalanceProbeRepo{account: a}, nil, upstream, cnProbeAllowlistConfig("www.minimax.cn"))
 	_, err := s.QueryUsageForAccount(context.Background(), a)
 	require.ErrorContains(t, err, "CN_QUOTA_URL_REJECTED")
 	require.Zero(t, upstream.calls)

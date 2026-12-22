@@ -30,6 +30,31 @@ func getBoundErrorPassthroughService(c *gin.Context) *ErrorPassthroughService {
 	return svc
 }
 
+// ApplyCompositeAccountSelectionErrorRule matches only the routed provider.
+// Passthrough keeps the public fallback message, never the scheduler's raw error.
+func ApplyCompositeAccountSelectionErrorRule(c *gin.Context, status int, message string) (int, string) {
+	svc := getBoundErrorPassthroughService(c)
+	if svc == nil || c.Request == nil {
+		return status, message
+	}
+
+	platform, _ := ResolvedTargetPlatformFromContext(c.Request.Context())
+	rule := svc.matchRule(platform, status, []byte(compositeNoAvailableAccountsKeyword), true)
+	if rule == nil {
+		return status, message
+	}
+	if !rule.PassthroughCode && rule.ResponseCode != nil {
+		status = *rule.ResponseCode
+	}
+	if !rule.PassthroughBody && rule.CustomMessage != nil {
+		message = *rule.CustomMessage
+	}
+	if rule.SkipMonitoring {
+		c.Set(OpsSkipPassthroughKey, true)
+	}
+	return status, message
+}
+
 // applyErrorPassthroughRule 按规则改写错误响应；未命中时返回默认响应参数。
 func applyErrorPassthroughRule(
 	c *gin.Context,

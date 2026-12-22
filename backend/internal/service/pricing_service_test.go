@@ -1485,6 +1485,27 @@ func TestKimiK31RemotePricingOverridesBundledDefaults(t *testing.T) {
 	}
 }
 
+func TestAntigravityClaudeTierPricingPrefersExactOverrides(t *testing.T) {
+	const qualified = "antigravity/claude-opus-5-6-high"
+	const tier = "claude-opus-5-6-high"
+	basePrice := &LiteLLMModelPricing{InputCostPerToken: 4e-6}
+	tierPrice := &LiteLLMModelPricing{InputCostPerToken: 6e-6}
+	providerPrice := &LiteLLMModelPricing{InputCostPerToken: 7e-6}
+	s := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"claude-opus-5-6": basePrice, tier: tierPrice, qualified: providerPrice,
+	}}
+	check := func(want *LiteLLMModelPricing) {
+		t.Helper()
+		require.Same(t, want, s.GetIdentifiedModelPricing(qualified))
+		require.Same(t, want, s.GetModelPricing(qualified))
+	}
+	check(providerPrice)
+	delete(s.pricingData, qualified)
+	check(tierPrice)
+	delete(s.pricingData, tier)
+	check(basePrice)
+}
+
 func TestClaude56PricingIsolatedFromOlderCatalogEntries(t *testing.T) {
 	old := &LiteLLMModelPricing{InputCostPerToken: 99e-6}
 	opus := &LiteLLMModelPricing{InputCostPerToken: 6e-6}

@@ -793,7 +793,7 @@ func validateClaude55Request(body []byte, model string) error {
 	model56 := claude.Claude56ModelID(model)
 	if model56 != "" {
 		for _, field := range []string{"temperature", "top_p", "top_k", "thinking.budget_tokens"} {
-			if gjson.GetBytes(body, field).Exists() {
+			if value := gjson.GetBytes(body, field); value.Exists() && value.Type != gjson.Null {
 				return fmt.Errorf("%s does not support %s; omit it", model56, field)
 			}
 		}

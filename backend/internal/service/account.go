@@ -1786,7 +1786,13 @@ func miniMaxAPIHost(baseURL string) string {
 	}
 	host := strings.ToLower(u.Hostname())
 	switch host {
-	case "api.minimax.cn", "api.minimaxi.com", "api.minimax.com", "api.minimax.io":
+	case "api.minimax.cn":
+		origin := strings.ToLower(u.Host)
+		if u.Scheme != "https" || (origin != host && origin != host+":443") {
+			return ""
+		}
+		return host
+	case "api.minimaxi.com", "api.minimax.com", "api.minimax.io":
 		return host
 	default:
 		return ""

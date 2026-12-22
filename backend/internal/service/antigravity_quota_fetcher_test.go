@@ -585,6 +585,7 @@ func TestExtractValidationURL(t *testing.T) {
 }
 
 func TestFetchQuota_PaidPlanUsesDailyAndParsesNonZeroQuota(t *testing.T) {
+	t.Setenv(antigravityForwardBaseURLEnv, "")
 	// daily 返回真实有消耗的数据（5h 剩余 0.8 -> 使用率 20%，weekly 剩余 0.75 -> 使用率 25%）
 	dailySummary := `{
 		"groups": [
@@ -688,31 +689,31 @@ func TestFetchQuota_PaidPlanUsesDailyAndParsesNonZeroQuota(t *testing.T) {
 	require.Equal(t, "weekly", geminiGroup.Windows[1].Window)
 	require.InDelta(t, 25.0, geminiGroup.Windows[1].Utilization, 0.01)
 
-	// 2. 免费账号：应当使用 prodServer，获取到 0% 的使用率
-	freeAccount := &Account{
+	// 2. 未记录套餐的旧账号仍使用 prodServer，获取到 0% 的使用率
+	legacyAccount := &Account{
 		Platform: PlatformAntigravity,
 		Type:     AccountTypeOAuth,
 		Credentials: map[string]any{
-			"access_token": "free-token",
+			"access_token": "legacy-token",
 			"project_id":   "project-2",
 		},
 	}
-	resFree, err := fetcher.FetchQuota(context.Background(), freeAccount, "")
+	resLegacy, err := fetcher.FetchQuota(context.Background(), legacyAccount, "")
 	require.NoError(t, err)
-	require.NotNil(t, resFree)
-	require.NotNil(t, resFree.UsageInfo)
+	require.NotNil(t, resLegacy)
+	require.NotNil(t, resLegacy.UsageInfo)
 
-	require.NotNil(t, resFree.UsageInfo.FiveHour)
-	require.InDelta(t, 0.0, resFree.UsageInfo.FiveHour.Utilization, 0.01)
+	require.NotNil(t, resLegacy.UsageInfo.FiveHour)
+	require.InDelta(t, 0.0, resLegacy.UsageInfo.FiveHour.Utilization, 0.01)
 
-	require.Len(t, resFree.UsageInfo.AntigravityQuotaGroups, 1)
-	freeGeminiGroup := resFree.UsageInfo.AntigravityQuotaGroups[0]
-	require.Equal(t, "gemini", freeGeminiGroup.Key)
-	require.Len(t, freeGeminiGroup.Windows, 2)
-	require.Equal(t, "5h", freeGeminiGroup.Windows[0].Window)
-	require.InDelta(t, 0.0, freeGeminiGroup.Windows[0].Utilization, 0.01)
-	require.Equal(t, "weekly", freeGeminiGroup.Windows[1].Window)
-	require.InDelta(t, 0.0, freeGeminiGroup.Windows[1].Utilization, 0.01)
+	require.Len(t, resLegacy.UsageInfo.AntigravityQuotaGroups, 1)
+	legacyGeminiGroup := resLegacy.UsageInfo.AntigravityQuotaGroups[0]
+	require.Equal(t, "gemini", legacyGeminiGroup.Key)
+	require.Len(t, legacyGeminiGroup.Windows, 2)
+	require.Equal(t, "5h", legacyGeminiGroup.Windows[0].Window)
+	require.InDelta(t, 0.0, legacyGeminiGroup.Windows[0].Utilization, 0.01)
+	require.Equal(t, "weekly", legacyGeminiGroup.Windows[1].Window)
+	require.InDelta(t, 0.0, legacyGeminiGroup.Windows[1].Utilization, 0.01)
 }
 
 func TestFetchQuota_QueriesForwardEndpoint(t *testing.T) {
@@ -758,11 +759,11 @@ func TestFetchQuota_QueriesForwardEndpoint(t *testing.T) {
 			wantGroupUtil:   75,
 		},
 		{
-			name:            "free account queries prod endpoint",
+			name:            "free account queries daily endpoint",
 			planType:        "Free",
-			wantDaily:       false,
-			wantUtilization: 25,
-			wantGroupUtil:   25,
+			wantDaily:       true,
+			wantUtilization: 75,
+			wantGroupUtil:   75,
 		},
 		{
 			name:            "env override daily routes free account to daily",
@@ -771,6 +772,14 @@ func TestFetchQuota_QueriesForwardEndpoint(t *testing.T) {
 			wantDaily:       true,
 			wantUtilization: 75,
 			wantGroupUtil:   75,
+		},
+		{
+			name:            "env override prod routes free account to production",
+			planType:        "Free",
+			envOverride:     "prod",
+			wantDaily:       false,
+			wantUtilization: 25,
+			wantGroupUtil:   25,
 		},
 	}
 

@@ -1385,9 +1385,8 @@ func (s *PricingService) buildModelLookupCandidates(modelLower string) []string 
 	}
 	normalized := normalizeModelNameForPricing(modelLower)
 
-	// A tier-specific entry should take precedence when the pricing catalog gains
-	// one later. Antigravity's Gemini thinking tiers share the base rate,
-	// so the normalized base remains the fallback after the exact aliases.
+	// Keep provider and tier-specific entries ahead of the shared base rate
+	// for Antigravity's Gemini and Claude thinking tiers.
 	candidates := rawCandidates
 	if isAntigravityThinkingTierAlias(lastSegment(modelLower)) {
 		candidates = append(candidates, normalized)
@@ -1454,9 +1453,10 @@ func normalizeModelNameForPricing(model string) string {
 // separate token rate; without this the IDs fall into substring family matching
 // and are billed as claude-opus-5 / claude-sonnet-4-5.
 func normalizeAntigravityClaudeTierAlias(model string) string {
+	id := lastSegment(model)
 	for _, baseModel := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, tier := range []string{"-high", "-low", "-medium"} {
-			if model == baseModel+tier {
+			if id == baseModel+tier {
 				return baseModel
 			}
 		}

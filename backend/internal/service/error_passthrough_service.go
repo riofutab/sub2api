@@ -55,9 +55,13 @@ type cachedPassthroughRule struct {
 	lowerKeywords  []string         // 预计算的小写关键词
 	lowerPlatforms []string         // 预计算的小写平台
 	errorCodeSet   map[int]struct{} // 预计算的 error code set
+	localComposite bool             // 仅匹配混合分组的本地选号失败
 }
 
 const maxBodyMatchLen = 8 << 10 // 8KB，错误信息不会在 8KB 之后才出现
+
+// This reserved keyword opts a rule into local Composite account selection errors.
+const compositeNoAvailableAccountsKeyword = "composite_no_available_accounts"
 
 // NewErrorPassthroughService 创建错误透传规则服务
 func NewErrorPassthroughService(
@@ -155,6 +159,10 @@ func (s *ErrorPassthroughService) Delete(ctx context.Context, id int64) error {
 // MatchRule 匹配透传规则
 // 返回第一个匹配的规则，如果没有匹配则返回 nil
 func (s *ErrorPassthroughService) MatchRule(platform string, statusCode int, body []byte) *model.ErrorPassthroughRule {
+	return s.matchRule(platform, statusCode, body, false)
+}
+
+func (s *ErrorPassthroughService) matchRule(platform string, statusCode int, body []byte, localComposite bool) *model.ErrorPassthroughRule {
 	rules := s.getCachedRules()
 	if len(rules) == 0 {
 		return nil
@@ -165,7 +173,7 @@ func (s *ErrorPassthroughService) MatchRule(platform string, statusCode int, bod
 	var bodyLowerDone bool
 
 	for _, rule := range rules {
-		if !rule.Enabled {
+		if !rule.Enabled || rule.localComposite != localComposite {
 			continue
 		}
 		if !s.platformMatchesCached(rule, lowerPlatform) {
@@ -244,6 +252,9 @@ func (s *ErrorPassthroughService) setLocalCache(rules []*model.ErrorPassthroughR
 			cr.lowerKeywords = make([]string, len(r.Keywords))
 			for j, kw := range r.Keywords {
 				cr.lowerKeywords[j] = strings.ToLower(kw)
+				if cr.lowerKeywords[j] == compositeNoAvailableAccountsKeyword {
+					cr.localComposite = true
+				}
 			}
 		}
 		if len(r.Platforms) > 0 {

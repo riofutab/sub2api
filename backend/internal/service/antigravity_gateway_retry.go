@@ -57,13 +57,9 @@ func resolveAntigravityForwardBaseURL(account *Account) string {
 
 // resolveAntigravityForwardBaseURLs 解析按容灾优先级排序的转发用 base URLs 列表。
 //
-// 策略规则：
-//  1. 显式环境变量 GATEWAY_ANTIGRAVITY_FORWARD_BASE_URL=prod 优先级最高，返回 [prod]。
-//  2. 付费账号（包含 Google One AI Pro/Ultra，plan_type 经 IsPaidPlanType 判定）：
-//     仅使用 daily 端点 [daily]，不回退已下线的 prod 端点。
-//  3. 免费/非付费账号：
-//     - GATEWAY_ANTIGRAVITY_FORWARD_BASE_URL=daily/sandbox 时返回 [daily, prod]。
-//     - 默认返回 [prod]。
+// 默认情况下，Free 和付费账号仅使用 daily，避免 prod 在额度充足时仍返回 429。
+// 未识别套餐的旧账号继续使用 prod。显式指定 prod 时所有账号使用 prod，
+// 显式指定 daily/sandbox 时非付费账号保留本地的 daily → prod 容灾策略。
 func resolveAntigravityForwardBaseURLs(account *Account) []string {
 	baseURLs := antigravity.BaseURLs
 	if len(baseURLs) == 0 {
@@ -81,24 +77,20 @@ func resolveAntigravityForwardBaseURLs(account *Account) []string {
 		return []string{prodURL}
 	}
 
-	if accountHasAntigravityPaidTier(account) {
+	var planType string
+	if account != nil {
+		planType = strings.TrimSpace(account.GetCredential("plan_type"))
+	}
+	if antigravity.IsPaidPlanType(planType) {
 		return []string{dailyURL}
 	}
 	if mode == "daily" || mode == "sandbox" {
 		return []string{dailyURL, prodURL}
 	}
+	if mode == "" && (strings.EqualFold(planType, "free") || strings.EqualFold(planType, "free-tier")) {
+		return []string{dailyURL}
+	}
 	return []string{prodURL}
-}
-
-func accountHasAntigravityPaidTier(account *Account) bool {
-	if account == nil || account.Credentials == nil {
-		return false
-	}
-	planType, ok := account.Credentials["plan_type"].(string)
-	if !ok {
-		return false
-	}
-	return antigravity.IsPaidPlanType(planType)
 }
 
 // smartRetryAction 智能重试的处理结果

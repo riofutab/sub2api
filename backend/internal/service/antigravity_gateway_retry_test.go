@@ -102,7 +102,7 @@ func TestResolveAntigravityForwardBaseURLs(t *testing.T) {
 		assert.Equal(t, dailyURL, urls[0])
 	})
 
-	t.Run("Free account returns prod only", func(t *testing.T) {
+	t.Run("Free account returns daily only", func(t *testing.T) {
 		t.Setenv("GATEWAY_ANTIGRAVITY_FORWARD_BASE_URL", "")
 		account := &Account{
 			ID:       6,
@@ -114,7 +114,7 @@ func TestResolveAntigravityForwardBaseURLs(t *testing.T) {
 
 		urls := resolveAntigravityForwardBaseURLs(account)
 		require.Len(t, urls, 1)
-		assert.Equal(t, prodURL, urls[0])
+		assert.Equal(t, dailyURL, urls[0])
 	})
 
 	t.Run("Environment override daily for free account", func(t *testing.T) {

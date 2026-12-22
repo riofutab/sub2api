@@ -627,6 +627,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					diagPlatform = service.PlatformAntigravity
 				}
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, modelName, modelName, diagPlatform)
+				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}

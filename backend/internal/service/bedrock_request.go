@@ -278,7 +278,7 @@ func PrepareBedrockRequestBodyWithTokens(body []byte, modelID string, betaTokens
 	// field; output_config.format has already been inlined above, and older
 	// models retain the existing output_config stripping behavior.
 	if claude.IsSonnet55(modelID) || claude.Claude56ModelID(modelID) != "" {
-		if effort := gjson.GetBytes(body, "output_config.effort"); effort.Exists() {
+		if effort := gjson.GetBytes(body, "output_config.effort"); effort.Exists() && effort.Type != gjson.Null {
 			body, err = sjson.SetRawBytes(body, "output_config", []byte(`{"effort":`+effort.Raw+`}`))
 		} else {
 			body, err = deleteJSONPathIfPresent(body, "output_config")
@@ -818,7 +818,7 @@ const defaultThinkingBudgetTokens = 10000
 
 // sanitizeBedrockThinking 修复 thinking 字段的 Bedrock 兼容性问题：
 //   - Sonnet 5.5: enabled 改为 adaptive；disabled 改为 between_tools
-//   - Fable 5: 仅使用 always-on adaptive thinking，不支持手动 budget_tokens
+//   - Fable 5 和 Claude 5.6: enabled 改为 adaptive，移除手动 budget_tokens
 //   - Opus 4.7+、Haiku 5.5、Sonnet 5、Mythos 5 等：将 enabled 转换为 adaptive 并移除 budget_tokens
 //   - 其他模型: "enabled" 必须带 budget_tokens，缺失时补充默认值
 func sanitizeBedrockThinking(body []byte, modelID string) []byte {
@@ -832,7 +832,7 @@ func sanitizeBedrockThinking(body []byte, modelID string) []byte {
 		return body
 	}
 
-	if isBedrockFable5(modelID) {
+	if isBedrockFable5(modelID) || claude.Claude56ModelID(modelID) != "" {
 		if thinkingType == "enabled" {
 			body, _ = sjson.SetBytes(body, "thinking.type", "adaptive")
 		}
