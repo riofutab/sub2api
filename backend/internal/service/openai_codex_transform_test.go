@@ -1920,6 +1920,8 @@ func TestApplyCodexOAuthTransform_StripsChatGPTInternalUnsupportedFields(t *test
 		"stream_options":         map[string]any{"include_usage": true},
 		"truncation":             "auto",
 		"stop_sequences":         []any{"END"},
+		"max_tool_calls":         1,
+		"max_output_tokens":      1024,
 		"input": []any{
 			map[string]any{"role": "user", "content": "hi"},
 		},
@@ -1928,6 +1930,7 @@ func TestApplyCodexOAuthTransform_StripsChatGPTInternalUnsupportedFields(t *test
 	result := applyCodexOAuthTransform(reqBody, true, false)
 
 	require.True(t, result.Modified)
+	require.Equal(t, 1024, reqBody["max_output_tokens"])
 	for _, field := range openAIChatGPTInternalUnsupportedFields {
 		require.NotContains(t, reqBody, field)
 	}

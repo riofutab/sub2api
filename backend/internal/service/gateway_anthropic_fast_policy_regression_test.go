@@ -40,6 +40,40 @@ func fastPolicyForwardFixture(t *testing.T, kind string, rules ...BetaPolicyRule
 	return svc, account, upstream
 }
 
+func TestClaude56FastRequiresUpstreamConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		model, reported string
+		premium         bool
+	}{
+		{"claude-opus-5-6", "", false},
+		{"claude-opus-5-6", "standard", false},
+		{"claude-opus-5-6", "fast", true},
+		{"anthropic/claude-opus-5.6", "", false},
+		{"claude-sonnet-5-6", "fast", false},
+		{"claude-opus-5-5", "", true},
+	} {
+		t.Run(tc.model+"/"+tc.reported, func(t *testing.T) {
+			svc, account, upstream := fastPolicyForwardFixture(t, AccountTypeAPIKey)
+			body := strings.Replace(fastTestBody, "claude-opus-5", tc.model, 1)
+			upstream.payload = strings.Replace(fastTestSuccess, "claude-opus-5", tc.model, 1)
+			if tc.reported != "" {
+				upstream.payload = strings.Replace(upstream.payload, `"usage":{`, `"usage":{"speed":"`+tc.reported+`",`, 1)
+			}
+			parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(body)), PlatformAnthropic)
+			require.NoError(t, err)
+			result, err := svc.Forward(t.Context(), fastTestContext(), account, parsed)
+			require.NoError(t, err)
+			require.Equal(t, tc.reported, result.UpstreamResponseServiceTier)
+			if tc.premium {
+				require.NotNil(t, result.ServiceTier)
+				require.Equal(t, "fast", *result.ServiceTier)
+			} else {
+				require.Nil(t, result.ServiceTier)
+			}
+		})
+	}
+}
+
 func TestAnthropicFastPolicyVertexForwardClientAndProviderDecisions(t *testing.T) {
 	const client = "claude-sonnet-4-5-20250929"
 	const provider = "claude-sonnet-4-5@20250929"

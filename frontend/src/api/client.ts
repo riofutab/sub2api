@@ -3,7 +3,7 @@
  * Base client with interceptors for authentication, token refresh, and error handling
  */
 
-import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
+import axios, { AxiosInstance, AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
 import type { ApiResponse } from '@/types'
 import { getLocale } from '@/i18n'
 import {
@@ -17,6 +17,11 @@ import { getAPIBaseURL } from './url'
 export { buildApiUrl, buildGatewayUrl } from './url'
 
 // ==================== Axios Instance Configuration ====================
+
+export type SessionRequestConfig = AxiosRequestConfig & {
+  // A superseded profile request must not refresh or log out a newer session.
+  isCurrentSession?: () => boolean
+}
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL: getAPIBaseURL(),
@@ -114,7 +119,7 @@ apiClient.interceptors.response.use(
       return Promise.reject(error)
     }
 
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
+    const originalRequest = error.config as InternalAxiosRequestConfig & SessionRequestConfig & { _retry?: boolean }
 
     // Handle common errors
     if (error.response) {
@@ -173,6 +178,9 @@ apiClient.interceptors.response.use(
       const quotaAuthFailure = apiData.reason === 'OPENAI_QUOTA_UPSTREAM_ERROR' ||
         apiData.reason === 'OPENAI_QUOTA_RESET_UPSTREAM_ERROR'
       if (status === 401 && !quotaAuthFailure && !originalRequest._retry) {
+        const sessionReplaced = () => originalRequest.isCurrentSession?.() === false
+        const changedError = { status: 401, code: 'AUTH_SESSION_CHANGED', message: 'Authentication session changed while refreshing.' }
+        if (sessionReplaced()) return Promise.reject(changedError)
         const refreshToken = localStorage.getItem('refresh_token')
         const isAuthEndpoint =
           url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh')
@@ -190,6 +198,7 @@ apiClient.interceptors.response.use(
                 ? authHeader.slice('Bearer '.length)
                 : null
             const tokens = await refreshAuthTokens({ failedAccessToken })
+            if (sessionReplaced()) return Promise.reject(changedError)
 
             // Retry the original request with the refreshed token
             if (originalRequest.headers) {
@@ -202,13 +211,7 @@ apiClient.interceptors.response.use(
             const sessionChanged =
               localStorage.getItem('refresh_token') !== refreshToken ||
               localStorage.getItem('auth_user') !== refreshSessionUser
-            if (sessionChanged) {
-              return Promise.reject({
-                status: 401,
-                code: 'AUTH_SESSION_CHANGED',
-                message: 'Authentication session changed while refreshing.'
-              })
-            }
+            if (sessionChanged || sessionReplaced()) return Promise.reject(changedError)
 
             if (axios.isAxiosError(refreshError)) {
               const refreshStatus = refreshError.response?.status ?? 0

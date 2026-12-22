@@ -69,6 +69,16 @@ func RejectsManualThinking(model string) bool {
 	return false
 }
 
+// Claude56ModelID returns the exact 5.6 catalog ID, or an empty string for other models.
+func Claude56ModelID(model string) string {
+	id := normalizeEffortModelID(model)
+	switch id {
+	case "claude-opus-5-6", "claude-sonnet-5-6":
+		return id
+	}
+	return ""
+}
+
 // IsOpus55 identifies the fixed Opus 5.5 ID after provider/local suffix normalization.
 func IsOpus55(model string) bool {
 	return normalizeEffortModelID(model) == "claude-opus-5-5"
@@ -105,9 +115,14 @@ func IsMythos52(model string) bool {
 }
 
 // IsAdaptiveThinkingModel reports whether model only accepts adaptive thinking
-// and binds thinking blocks to signed history: the 5.5 models and Fable/Mythos 5.2.
+// and binds thinking blocks to signed history.
 func IsAdaptiveThinkingModel(model string) bool {
-	return IsClaude55(model) || IsFable52(model) || IsMythos52(model)
+	switch normalizeEffortModelID(model) {
+	case "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5",
+		"claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5-2":
+		return true
+	}
+	return false
 }
 
 func normalizeEffortModelID(model string) string {
@@ -116,22 +131,11 @@ func normalizeEffortModelID(model string) string {
 	if slash := strings.IndexByte(id, '/'); slash >= 0 {
 		id = strings.TrimPrefix(strings.TrimSpace(id[slash+1:]), "models/")
 	}
-	for _, prefix := range []string{"us.", "eu.", "apac.", "jp.", "au.", "us-gov.", "global."} {
+	for _, prefix := range []string{"us.", "eu.", "apac.", "jp.", "au.", "in.", "us-gov.", "global."} {
 		id = strings.TrimPrefix(id, prefix)
 	}
 	id = strings.TrimPrefix(id, "anthropic.")
 	id = strings.TrimSuffix(id, "-thinking")
-	// OpenRouter uses dotted minor versions for some models. Normalize them
-	// before effort, thinking, and billing family lookups.
-	if id == "claude-opus-5.5" {
-		id = "claude-opus-5-5"
-	}
-	if id == "claude-sonnet-5.5" {
-		id = "claude-sonnet-5-5"
-	}
-	if id == "claude-haiku-5.5" {
-		id = "claude-haiku-5-5"
-	}
 	if mapped, ok := ModelIDReverseOverrides[id]; ok {
 		id = mapped
 	}
@@ -149,6 +153,23 @@ func normalizeEffortModelID(model string) string {
 				id = id[:len(id)-9]
 			}
 		}
+	}
+	// OpenRouter uses dotted minor versions for some models. Normalize them
+	// before effort, thinking, and billing family lookups.
+	if id == "claude-opus-5.6" {
+		id = "claude-opus-5-6"
+	}
+	if id == "claude-opus-5.5" {
+		id = "claude-opus-5-5"
+	}
+	if id == "claude-sonnet-5.6" {
+		id = "claude-sonnet-5-6"
+	}
+	if id == "claude-sonnet-5.5" {
+		id = "claude-sonnet-5-5"
+	}
+	if id == "claude-haiku-5.5" {
+		id = "claude-haiku-5-5"
 	}
 	return id
 }

@@ -784,7 +784,8 @@
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
+import type { Account, AccountUsageInfo, GeminiCredentials, ObservedRateLimit, WindowStats } from '@/types'
+import type { GrokQuotaProbeResult } from '@/api/admin/grok'
 import { buildAccountUsageRefreshKey, type BatchedUsageRequestOptions } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
 import { formatCompactNumber, formatDateTime } from '@/utils/format'
@@ -848,8 +849,26 @@ const loading = ref(false)
 const activeQueryLoading = ref(false)
 const error = ref<string | null>(null)
 const usageInfo = ref<AccountUsageInfo | null>(null)
+let recoveredUsageKey: string | undefined
+const applyRateLimitRecovery = (cleared?: ObservedRateLimit) => {
+  // A cached or late probe must never dismiss a newer 429 on the same row.
+  const account = props.account
+  if (
+    cleared && cleared.rate_limited_at && cleared.rate_limit_reset_at &&
+    account.id === cleared.account_id && account.parent_account_id == null &&
+    account.platform === cleared.platform && account.type === cleared.account_type &&
+    account.rate_limited_at === cleared.rate_limited_at &&
+    account.rate_limit_reset_at === cleared.rate_limit_reset_at
+  ) {
+    const updated = { ...account, rate_limited_at: null, rate_limit_reset_at: null }
+    if (account.platform === 'openai') recoveredUsageKey = buildAccountUsageRefreshKey(updated)
+    emit('account-updated', updated)
+  }
+}
 watch(usageInfo, (usage) => {
-  if (usage) emit('usage-loaded', usage)
+  if (!usage) return
+  emit('usage-loaded', usage)
+  applyRateLimitRecovery(usage.cleared_rate_limit)
 })
 const rootRef = ref<HTMLElement | null>(null)
 const isDesktopViewport = ref(
@@ -1674,7 +1693,8 @@ const loadActiveUsage = async () => {
 
 // The probe persists upstream quota state; refresh this cell so its compact
 // bars and entitlement status reflect the newly observed snapshot.
-const handleGrokProbed = async () => {
+const handleGrokProbed = async (result: GrokQuotaProbeResult) => {
+  applyRateLimitRecovery(result.cleared_rate_limit)
   await loadUsage({ source: 'active', bypassCache: true })
 }
 
@@ -1835,6 +1855,10 @@ watch(
 )
 
 watch(usageRefreshKey, (nextKey, prevKey) => {
+  // Skip only the exact row update emitted by this successful probe.
+  const ownRecovery = recoveredUsageKey === nextKey
+  recoveredUsageKey = undefined
+  if (ownRecovery) return
   if (!prevKey || nextKey === prevKey) return
   if (!shouldFetchUsage.value) return
 

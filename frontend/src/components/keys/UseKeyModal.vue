@@ -1932,6 +1932,19 @@ function buildOpenCodeProviderEntry(platform: string, baseUrl: string, apiKey: s
     entry.models = geminiModels
   } else if (platform === 'anthropic') {
     entry.npm = '@ai-sdk/anthropic'
+    const adaptiveModel = (name: string) => ({
+      name,
+      limit: { context: 1000000, output: 128000 },
+      modalities: { input: ['text', 'image', 'pdf'], output: ['text'] },
+      options: { thinking: { type: 'adaptive' }, effort: 'medium' },
+      variants: {
+        low: { effort: 'low' },
+        medium: { effort: 'medium' },
+        high: { effort: 'high' },
+        xhigh: { effort: 'xhigh' },
+        max: { effort: 'max' }
+      }
+    })
     // Mythos requires an eligible Anthropic account; configuration does not grant access.
     entry.models = {
       'claude-fable-5-2': {
@@ -1960,19 +1973,9 @@ function buildOpenCodeProviderEntry(platform: string, baseUrl: string, apiKey: s
           max: { effort: 'max' }
         }
       },
-      'claude-opus-5-5': {
-        name: 'Claude Opus 5.5',
-        limit: { context: 1000000, output: 128000 },
-        modalities: { input: ['text', 'image', 'pdf'], output: ['text'] },
-        options: { thinking: { type: 'adaptive' }, effort: 'medium' },
-        variants: {
-          low: { effort: 'low' },
-          medium: { effort: 'medium' },
-          high: { effort: 'high' },
-          xhigh: { effort: 'xhigh' },
-          max: { effort: 'max' }
-        }
-      },
+      'claude-opus-5-6': adaptiveModel('Claude Opus 5.6'),
+      'claude-sonnet-5-6': adaptiveModel('Claude Sonnet 5.6'),
+      'claude-opus-5-5': adaptiveModel('Claude Opus 5.5'),
       'claude-sonnet-5-5': {
         name: 'Claude Sonnet 5.5',
         limit: { context: 1000000, output: 128000 },

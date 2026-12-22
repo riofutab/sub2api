@@ -182,7 +182,12 @@ benchmarks are not retained heap or RSS.
 
 `security.trust_forwarded_ip_for_api_key_acl` is enabled by default for upgrade
 compatibility. While enabled, raw forwarding headers take over client-IP
-resolution for logs and security-sensitive paths. Custom headers from
+resolution for logs and security-sensitive paths. Per-IP rate-limit buckets are
+the exception: they always use Gin's `server.trusted_proxies` chain (or the
+direct TCP peer when no proxies are configured), so a client-supplied
+forwarding header cannot rotate buckets and bypass login or registration
+throttles. Configure `server.trusted_proxies` with the exact proxy CIDRs when
+clients connect through a reverse proxy. Custom headers from
 `security.forwarded_client_ip_headers` are checked in configured order before
 the built-in `CF-Connecting-IP`, `X-Real-IP`, and `X-Forwarded-For` fallback.
 Header names are case-insensitive, normalized when loaded, de-duplicated, and
@@ -217,7 +222,15 @@ access while it is enabled. A CDN deployment must firewall the origin so only
 the CDN or load balancer can reach it, and that proxy must overwrite every
 trusted client-IP header rather than append an untrusted client value.
 
-Example for a proxy on the same host:
+The Compose templates pass through `SERVER_TRUSTED_PROXIES` when set. Leave
+it unset to keep the YAML policy. An empty value explicitly clears the list.
+Check the TCP peer address inside the application container before choosing
+a CIDR. A host proxy can appear as the bridge gateway. Restrict the backend
+port to the proxy so direct traffic cannot arrive through the same trusted
+peer. Without trusted peers, login requests behind one proxy share a limit
+and the public panel limiter skips private proxy addresses.
+
+Example for a proxy on the same host using a loopback connection
 
 ```yaml
 server:

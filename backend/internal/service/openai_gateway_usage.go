@@ -357,6 +357,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Create usage log
 	durationMs := int(result.Duration.Milliseconds())
 	accountRateMultiplier := account.BillingRateMultiplier()
+	if result.grokVideoClaim != "" {
+		price, err := s.grokVideoSettlementPrice(ctx, input, cost, videoMultiplier, accountRateMultiplier)
+		if err != nil {
+			return err
+		}
+		cost, videoMultiplier, accountRateMultiplier = &price.Cost, price.VideoRate, price.AccountRate
+	}
 	requestID := resolveUsageBillingRequestID(ctx, result.RequestID)
 	if result.OpenAIWSMode {
 		if upstreamRequestID := strings.TrimSpace(result.RequestID); upstreamRequestID != "" {
@@ -516,7 +523,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+		if result.grokVideoClaim != "" {
+			if err := s.writeGrokVideoSettlementLog(ctx, usageLog); err != nil {
+				return err
+			}
+		} else {
+			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+		}
 		logger.LegacyPrintf("service.openai_gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil
@@ -529,6 +542,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		quotaPlatform = PlatformFromAPIKey(apiKey)
 	}
 
+	// Queued Grok completions may be replayed after a lost Redis acknowledgement.
+	// They must never use the non-idempotent legacy billing fallback.
+	if result.grokVideoClaim != "" && (s.usageBillingRepo == nil || s.usageLogRepo == nil) {
+		return errors.New("grok video settlement storage unavailable")
+	}
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,
 		User:                       user,
@@ -543,6 +561,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
 	}, s.billingDeps(), s.usageBillingRepo)
 
+	if result.grokVideoClaim != "" {
+		// A zero-cost row would occupy (request_id, api_key_id) and suppress
+		// the successful retry. Wait for the real row before acknowledging.
+		if billingErr != nil {
+			return billingErr
+		}
+		return s.writeGrokVideoSettlementLog(ctx, usageLog)
+	}
 	if billingErr != nil {
 		usageLog.ActualCost = 0
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")

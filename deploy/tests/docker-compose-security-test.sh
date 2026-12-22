@@ -39,6 +39,10 @@ for compose_file in \
   deploy/docker-compose.dev.yml
 do
   check_application_security_opt "$compose_file"
+  if [ "$(grep -c '^      - SERVER_TRUSTED_PROXIES$' "$compose_file")" -ne 1 ]; then
+    printf '%s must pass through SERVER_TRUSTED_PROXIES without overriding YAML when unset\n' "$compose_file" >&2
+    exit 1
+  fi
 done
 
 printf 'docker compose security test passed\n'

@@ -318,9 +318,12 @@ type OpenAIForwardResult struct {
 	// UpstreamTerminalEvent is the normalized terminal event observed on an
 	// upstream Responses WebSocket turn. Empty preserves legacy/non-WS success.
 	UpstreamTerminalEvent string
-	ResponseHeaders       http.Header
-	Duration              time.Duration
-	FirstTokenMs          *int
+	// An explicitly rejected WS turn is neither account failure nor success.
+	// Keep this per result because the same socket can serve many turns.
+	UpstreamInvalidEncryptedContent bool
+	ResponseHeaders                 http.Header
+	Duration                        time.Duration
+	FirstTokenMs                    *int
 	// Keep the established WebSocket latency signal for account selection.
 	wsScheduleFirstTokenMs *int
 	ClientDisconnect       bool
@@ -338,6 +341,9 @@ type OpenAIForwardResult struct {
 	VideoResolution    string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
+	// Held until the detached usage write finishes. Only set for queued Grok video tasks.
+	grokVideoClaim   string
+	grokVideoPending *GrokVideoPendingBilling
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int

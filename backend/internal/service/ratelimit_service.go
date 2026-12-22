@@ -2292,11 +2292,9 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 	// 顺带让 UpdateExtra 刷新调度快照中的单账号数据（UpdateSessionWindow 仅在窗口变化时入 outbox）。
 	s.persistPassiveUsageFromSuccessHeaders(ctx, account, headers, statusChanged || windowEnd != nil)
 
-	// 如果状态为allowed且之前有限流，说明窗口已重置，清除限流状态
-	if status == "allowed" && account.IsRateLimited() {
-		if err := s.ClearRateLimit(ctx, account.ID); err != nil {
-			slog.Warn("rate_limit_clear_failed", "account_id", account.ID, "error", err)
-		}
+	// 只解除本次请求前已确认的额度冷却，不触碰模型、过载和临时禁调状态。
+	if status == "allowed" && anthropicHeadersShowRecovery(account, headers, now) {
+		clearObservedRateLimit(ctx, s.accountRepo, account)
 	}
 }
 

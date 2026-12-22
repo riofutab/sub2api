@@ -21,7 +21,7 @@ const defaultBedrockRegion = "us-east-1"
 // featureKeyBedrockCCCompat is the key used in Channel.FeaturesConfig for Bedrock CC compatibility.
 const featureKeyBedrockCCCompat = "bedrock_cc_compat"
 
-var bedrockCrossRegionPrefixes = []string{"us.", "eu.", "apac.", "jp.", "au.", "us-gov.", "global."}
+var bedrockCrossRegionPrefixes = []string{"us.", "eu.", "apac.", "jp.", "au.", "in.", "us-gov.", "global."}
 
 // BedrockCrossRegionPrefix 根据 AWS Region 返回 Bedrock 跨区域推理的模型 ID 前缀
 // 参考: https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html
@@ -148,6 +148,26 @@ func normalizeBedrockModelID(modelID string) (normalized string, shouldAdjustReg
 	return "", false, false
 }
 
+// Claude 5.6 has no general EU or APAC inference profile. Never fall back
+// to global inference without an explicit account setting or profile mapping.
+func resolveBedrockClaude56Profile(id, region string, global bool) (string, bool) {
+	if strings.HasPrefix(region, "us-gov-") {
+		return "us-gov.anthropic." + id, true
+	}
+	if global {
+		return "global.anthropic." + id, true
+	}
+	switch region {
+	case "us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1", "ca-west-1":
+		return "us.anthropic." + id, true
+	case "ap-south-1", "ap-south-2":
+		if id == "claude-sonnet-5-6" {
+			return "in.anthropic." + id, true
+		}
+	}
+	return "", false
+}
+
 // ResolveBedrockModelID resolves a requested Claude model into a Bedrock model ID.
 // It applies account model_mapping first, then default Bedrock aliases, and finally
 // adjusts Anthropic cross-region prefixes to match the account region.
@@ -156,13 +176,17 @@ func ResolveBedrockModelID(account *Account, requestedModel string) (string, boo
 		return "", false
 	}
 
-	mappedModel := account.GetMappedModel(requestedModel)
+	mappedModel, matched := account.ResolveMappedModel(requestedModel)
 	modelID, shouldAdjustRegion, ok := normalizeBedrockModelID(mappedModel)
 	if !ok {
 		return "", false
 	}
 	if shouldAdjustRegion {
 		targetRegion := bedrockRuntimeRegion(account)
+		if id := claude.Claude56ModelID(modelID); id != "" {
+			global := shouldForceBedrockGlobal(account) || (matched && mappedModel == "global.anthropic."+id)
+			return resolveBedrockClaude56Profile(id, targetRegion, global)
+		}
 		if shouldForceBedrockGlobal(account) {
 			targetRegion = "global"
 		}
@@ -191,7 +215,7 @@ func BuildBedrockURL(region, modelID string, stream bool) string {
 // PrepareBedrockRequestBody 处理请求体以适配 Bedrock API
 //  1. 注入 anthropic_version
 //  2. 注入 anthropic_beta（从客户端 anthropic-beta 头解析）
-//  3. 移除 Bedrock 不支持的字段（model, stream, output_format）；Sonnet 5.5 保留 output_config.effort
+//  3. 移除 Bedrock 不支持的字段（model, stream, output_format），Sonnet 5.5 和 Claude 5.6 保留 output_config.effort
 //  4. 移除工具定义中的 custom 字段（Claude Code 会发送 custom: {defer_loading: true}）
 //  5. 清理 cache_control 中 Bedrock 不支持的字段（scope, ttl）
 //  6. 修复 thinking 字段兼容性（Opus 4.7 仅支持 adaptive，enabled 需要 budget_tokens）
@@ -250,10 +274,10 @@ func PrepareBedrockRequestBodyWithTokens(body []byte, modelID string, betaTokens
 	// 参考 litellm: _convert_output_format_to_inline_schema()
 	body = convertOutputFormatToInlineSchema(body)
 
-	// InvokeModel accepts output_config.effort for Sonnet 5.5. Keep just that
+	// InvokeModel accepts output_config.effort for Sonnet 5.5 and Claude 5.6. Keep just that
 	// field; output_config.format has already been inlined above, and older
 	// models retain the existing output_config stripping behavior.
-	if claude.IsSonnet55(modelID) {
+	if claude.IsSonnet55(modelID) || claude.Claude56ModelID(modelID) != "" {
 		if effort := gjson.GetBytes(body, "output_config.effort"); effort.Exists() {
 			body, err = sjson.SetRawBytes(body, "output_config", []byte(`{"effort":`+effort.Raw+`}`))
 		} else {

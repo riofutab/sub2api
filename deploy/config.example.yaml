@@ -40,12 +40,10 @@ server:
   # When it expires, remaining connections are force-closed so the process can exit.
   # 优雅停机时等待在途请求完成的时长上限（秒）；超时后强制关闭剩余连接，保证进程按时退出。
   shutdown_drain_timeout: 25
-  # Trusted proxies used when security.trust_forwarded_ip_for_api_key_acl is false.
-  # List only the exact proxy addresses that connect directly to Sub2API.
-  # Set [] explicitly to disable forwarded-IP trust in high-security mode.
-  # security.trust_forwarded_ip_for_api_key_acl=false 时使用的可信代理。
-  # 只填写直接连接 Sub2API 的精确代理地址；显式设置 [] 可在高安全模式下
-  # 禁用转发 IP 信任。
+  # IP rate limits always use this chain, even with legacy forwarded-IP trust.
+  # List only direct proxy peers. With [] login attempts share the TCP peer's bucket.
+  # 登录等 IP 限流始终使用此列表，旧版转发头兼容开关不影响限流。
+  # 仅填写后端实际看到的反代地址。留空时同一反代的登录请求会共享限额。
   trusted_proxies:
     - 127.0.0.1/32
     - ::1/128
@@ -153,10 +151,10 @@ mcp:
 # 安全配置
 # =============================================================================
 security:
-  # Legacy compatibility switch. When true, raw forwarded headers take over
-  # server.trusted_proxies. Set false to enforce the trusted proxy chain above.
-  # 旧版兼容开关。开启时原始转发头会接管 server.trusted_proxies；关闭后严格
-  # 使用上方配置的可信代理链。示例配置采用高安全模式。
+  # Legacy forwarding headers for logs, session binding and API key ACLs.
+  # Set false to enforce the trusted proxy chain above.
+  # 旧版转发头兼容开关影响日志、会话绑定和 API Key 访问控制。
+  # 关闭后严格使用上方配置的可信代理链。
   trust_forwarded_ip_for_api_key_acl: false
   # Optional client-IP headers for third-party CDNs, checked in list order before
   # CF-Connecting-IP, X-Real-IP, and X-Forwarded-For. Valid only while the legacy

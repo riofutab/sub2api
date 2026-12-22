@@ -82,7 +82,8 @@ func newOpenAIWSUnsupportedModelSwitchError(model string) error {
 }
 
 func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
-	return err != nil && !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
+	return err != nil && !service.IsOpenAIInvalidEncryptedContentError(err) &&
+		!errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
 		!errors.Is(err, service.ErrResponsesWSBridgeHistoryLimit) && !service.IsOpenAIWSSessionPreemptedError(err) &&
 		!service.IsOpenAIWSUpstreamNormalClose(err)
 }
@@ -190,6 +191,12 @@ type grokMediaEligibilityProber interface {
 }
 
 const maxOpenAIFirstOutputTimeoutSwitches = 1
+
+// A relayed response.failed may have no Go error. Preserve terminal delivery
+// and usage logging while skipping both success and failure health updates.
+func shouldReportOpenAIForwardResult(result *service.OpenAIForwardResult) bool {
+	return result == nil || !result.OpenAIWSMode || result.UpstreamTerminalEvent != "response.failed" || !result.UpstreamInvalidEncryptedContent
+}
 
 func openAIForwardSucceededForScheduling(result *service.OpenAIForwardResult) bool {
 	return result.SucceededForScheduling()
@@ -1188,7 +1195,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
 				h.gatewayService.UpdateCodexUsageSnapshotFromHeaders(c.Request.Context(), account.ID, result.ResponseHeaders)
 			}
-			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.ScheduleFirstTokenMs())
+			if shouldReportOpenAIForwardResult(result) {
+				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.ScheduleFirstTokenMs())
+			}
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
 		}
@@ -3365,7 +3374,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if scheduleModel == "" {
 					scheduleModel = turnRequestedModel
 				}
-				h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.ScheduleFirstTokenMs())
+				if shouldReportOpenAIForwardResult(result) {
+					h.gatewayService.ReportOpenAIAccountScheduleResult(account, scheduleModel, openAIForwardSucceededForScheduling(result), result.ScheduleFirstTokenMs())
+				}
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)

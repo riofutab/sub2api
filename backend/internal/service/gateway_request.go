@@ -736,9 +736,8 @@ func StripEmptyTextBlocks(body []byte) []byte {
 	return out
 }
 
-// isClaude55SignedThinkingModel identifies models (the 5.5 models and
-// Fable/Mythos 5.2) whose default thinking mode requires signed history to
-// survive protocol conversion and request filtering.
+// isClaude55SignedThinkingModel identifies models (including Claude 5.6) whose default thinking mode
+// requires signed history to survive protocol conversion and request filtering.
 func isClaude55SignedThinkingModel(model string) bool {
 	return claude.IsAdaptiveThinkingModel(model)
 }
@@ -791,9 +790,19 @@ func validateClaude55Request(body []byte, model string) error {
 	if claude.IsHaiku55(model) {
 		return validateHaiku55Request(body)
 	}
+	model56 := claude.Claude56ModelID(model)
+	if model56 != "" {
+		for _, field := range []string{"temperature", "top_p", "top_k", "thinking.budget_tokens"} {
+			if gjson.GetBytes(body, field).Exists() {
+				return fmt.Errorf("%s does not support %s; omit it", model56, field)
+			}
+		}
+	}
 	isSonnet55 := claude.IsSonnet55(model)
 	modelName := "claude-opus-5-5"
 	switch {
+	case model56 != "":
+		modelName = model56
 	case isSonnet55:
 		modelName = "claude-sonnet-5-5"
 	case claude.IsFable52(model):
@@ -898,7 +907,7 @@ func validateClaude55DefaultSampling(body []byte, modelName string) error {
 // 策略 (anthropic-strict only)：
 //   - 当 thinking.type 不是 "enabled"/"adaptive"：移除所有 thinking 相关块
 //   - 当 thinking.type 是 "enabled"/"adaptive"：移除缺失/无效 signature 的 thinking 块（避免 400）
-//   - 对要求签名历史完整的 5.5 模型，一旦有无效块，移除历史中的全部 thinking 块
+//   - 对要求签名历史完整的模型，一旦有无效块，移除历史中的全部 thinking 块
 func FilterThinkingBlocks(body []byte, mappedModel string) []byte {
 	return filterThinkingBlocks(body, mappedModel, false)
 }

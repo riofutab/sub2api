@@ -107,10 +107,10 @@ func (r *grokQuotaAccountRepo) SetRateLimitedIfLater(ctx context.Context, id int
 	return r.SetRateLimited(ctx, id, resetAt)
 }
 
-func (r *grokQuotaAccountRepo) ClearRateLimitIfObserved(_ context.Context, _ int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+func (r *grokQuotaAccountRepo) ClearRateLimitIfObserved(_ context.Context, observed ObservedRateLimit) (bool, error) {
 	r.recoveryClearCalls++
-	r.recoveryObservedAt = observedLimitedAt
-	r.recoveryObservedReset = observedResetAt
+	r.recoveryObservedAt = observed.LimitedAt
+	r.recoveryObservedReset = observed.ResetAt
 	return r.recoveryClearResult, nil
 }
 
@@ -725,8 +725,28 @@ func TestGrokQuotaServiceProbeUsageStoresNoHeadersState(t *testing.T) {
 	require.False(t, stored.HeadersObserved)
 	require.Equal(t, http.StatusOK, stored.StatusCode)
 	require.Equal(t, 1, repo.recoveryClearCalls)
+	require.NotNil(t, result.ClearedRateLimit)
+	require.Equal(t, observedLimitedAt, result.ClearedRateLimit.LimitedAt)
 	require.Equal(t, observedLimitedAt, repo.recoveryObservedAt)
 	require.Equal(t, observedResetAt, repo.recoveryObservedReset)
+}
+
+func TestGrokQuotaProbeCompleted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"id":"resp_probe"}`, true},
+		{`{"id":"resp_probe","status":"failed"}`, false},
+		{`{"id":"resp_probe","error":{"code":"payment_required"}}`, false},
+		{`data: {"type":"response.completed","response":{"status":"completed"}}`, true},
+		{`data: {"type":"response.failed","response":{"error":{"code":"billing_error"}}}`, false},
+		{`data: {"type":"response.created"}`, false},
+		{"", false},
+	} {
+		require.Equal(t, tc.want, grokQuotaProbeCompleted(strings.NewReader(tc.body)), tc.body)
+	}
 }
 
 func TestGrokQuotaServiceProbeUsageDoesNotOverwriteSnapshotOnUnauthorized(t *testing.T) {

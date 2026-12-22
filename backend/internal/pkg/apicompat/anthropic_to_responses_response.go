@@ -179,10 +179,7 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 	out.Output = outputs
 
 	// Map stop_reason → status
-	out.Status = anthropicStopReasonToResponsesStatus(AnthropicStopReasonString(resp.StopReason), resp.Content)
-	if out.Status == "incomplete" {
-		out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
-	}
+	applyAnthropicStopReason(out, AnthropicStopReasonString(resp.StopReason))
 
 	// Usage
 	// Anthropic's input_tokens excludes cache_read/cache_creation, while OpenAI
@@ -221,15 +218,18 @@ func responsesReasoningTokensDetails(thinkingTokens, outputTokens int) *Response
 	return &ResponsesOutputTokensDetails{ReasoningTokens: reasoningTokens}
 }
 
-// anthropicStopReasonToResponsesStatus maps Anthropic stop_reason to Responses status.
-func anthropicStopReasonToResponsesStatus(stopReason string, blocks []AnthropicContentBlock) string {
+// applyAnthropicStopReason handles both buffered and streamed terminal responses.
+func applyAnthropicStopReason(out *ResponsesResponse, stopReason string) {
 	switch stopReason {
-	case "max_tokens":
-		return "incomplete"
-	case "end_turn", "tool_use", "stop_sequence":
-		return "completed"
+	case "max_tokens", "model_context_window_exceeded":
+		// Responses uses the same length limit reason for truncated output.
+		out.Status = "incomplete"
+		out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+	case "schema_enforcement_failed":
+		out.Status = "failed"
+		out.Error = &ResponsesError{Code: stopReason, Message: "Claude could not produce output matching the requested schema."}
 	default:
-		return "completed"
+		out.Status = "completed"
 	}
 }
 
@@ -372,8 +372,7 @@ func FinalizeAnthropicResponsesStream(state *AnthropicEventToResponsesState) []R
 	// Close any open item
 	events = append(events, closeCurrentResponsesItem(state)...)
 
-	status, incompleteDetails := anthropicResponsesStreamTerminalState(state.StopReason)
-	events = append(events, makeResponsesCompletedEvent(state, status, incompleteDetails))
+	events = append(events, makeResponsesTerminalEvent(state))
 	state.CompletedSent = true
 	return events
 }
@@ -726,20 +725,12 @@ func anthToResHandleMessageStop(state *AnthropicEventToResponsesState) []Respons
 	var events []ResponsesStreamEvent
 	events = append(events, closeCurrentResponsesItem(state)...)
 
-	status, incompleteDetails := anthropicResponsesStreamTerminalState(state.StopReason)
-	events = append(events, makeResponsesCompletedEvent(state, status, incompleteDetails))
+	events = append(events, makeResponsesTerminalEvent(state))
 	state.CompletedSent = true
 	return events
 }
 
 // --- helper functions ---
-
-func anthropicResponsesStreamTerminalState(stopReason string) (string, *ResponsesIncompleteDetails) {
-	if stopReason == "max_tokens" {
-		return "incomplete", &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
-	}
-	return "completed", nil
-}
 
 // seedToolArguments normalizes a tool_use content block's inline input into a
 // seed for the streaming converter. Empty, absent and no-argument payloads
@@ -853,11 +844,7 @@ func makeResponsesCreatedEvent(state *AnthropicEventToResponsesState) ResponsesS
 	}
 }
 
-func makeResponsesCompletedEvent(
-	state *AnthropicEventToResponsesState,
-	status string,
-	incompleteDetails *ResponsesIncompleteDetails,
-) ResponsesStreamEvent {
+func makeResponsesTerminalEvent(state *AnthropicEventToResponsesState) ResponsesStreamEvent {
 	seq := state.SequenceNumber
 	state.SequenceNumber++
 
@@ -877,11 +864,6 @@ func makeResponsesCompletedEvent(
 	}
 	usage.OutputTokensDetails = responsesReasoningTokensDetails(state.ReasoningTokens, state.OutputTokens)
 
-	eventType := "response.completed"
-	if status == "incomplete" {
-		eventType = "response.incomplete"
-	}
-
 	// Carry the output items accumulated over the stream. The SDK's
 	// get_final_response() reads them straight from the terminal event, so an
 	// empty list leaves clients with an empty result.
@@ -890,20 +872,16 @@ func makeResponsesCompletedEvent(
 		outputs = []ResponsesOutput{}
 	}
 
-	return ResponsesStreamEvent{
-		Type:           eventType,
-		SequenceNumber: seq,
-		Response: &ResponsesResponse{
-			ID:                state.ResponseID,
-			Object:            "response",
-			CreatedAt:         state.Created,
-			Model:             state.Model,
-			Status:            status,
-			Output:            outputs,
-			Usage:             usage,
-			IncompleteDetails: incompleteDetails,
-		},
+	resp := &ResponsesResponse{
+		ID:        state.ResponseID,
+		Object:    "response",
+		CreatedAt: state.Created,
+		Model:     state.Model,
+		Output:    outputs,
+		Usage:     usage,
 	}
+	applyAnthropicStopReason(resp, state.StopReason)
+	return ResponsesStreamEvent{Type: "response." + resp.Status, SequenceNumber: seq, Response: resp}
 }
 
 func makeResponsesEvent(state *AnthropicEventToResponsesState, eventType string, template *ResponsesStreamEvent) ResponsesStreamEvent {

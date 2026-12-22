@@ -28,6 +28,8 @@ const (
 )
 
 type GrokQuotaProbeResult struct {
+	ClearedRateLimit *ObservedRateLimit `json:"cleared_rate_limit,omitempty"`
+
 	Source            string              `json:"source"`
 	Model             string              `json:"model,omitempty"`
 	Billing           *xai.BillingSummary `json:"billing,omitempty"`
@@ -201,21 +203,23 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 		})
 		persisted = persistErr == nil
 	}
+	var cleared *ObservedRateLimit
 	if limited {
 		persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
-	} else if isSuccessfulGrokRateLimitRecovery(account, snapshot) {
-		clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
+	} else if isSuccessfulGrokRateLimitRecovery(account, snapshot) && grokQuotaProbeCompleted(resp.Body) {
+		cleared = clearObservedRateLimit(ctx, s.accountRepo, account)
 	}
 
 	result := &GrokQuotaProbeResult{
-		Source:          "active_probe",
-		Model:           probeModel,
-		Snapshot:        snapshot,
-		StatusCode:      resp.StatusCode,
-		HeadersObserved: snapshot.HeadersObserved,
-		ResetSupported:  false,
-		FetchedAt:       time.Now().Unix(),
-		Persisted:       persisted,
+		ClearedRateLimit: cleared,
+		Source:           "active_probe",
+		Model:            probeModel,
+		Snapshot:         snapshot,
+		StatusCode:       resp.StatusCode,
+		HeadersObserved:  snapshot.HeadersObserved,
+		ResetSupported:   false,
+		FetchedAt:        time.Now().Unix(),
+		Persisted:        persisted,
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return result, nil
@@ -239,6 +243,29 @@ func (s *GrokQuotaService) probeUsage(ctx context.Context, accountID int64) (*Gr
 		)
 	}
 	return result, nil
+}
+
+// Grok can return an HTTP 200 with a failed inference, including a billing
+// error. A probe accepts both a non-streaming response and Responses SSE.
+func grokQuotaProbeCompleted(body io.Reader) bool {
+	if body == nil {
+		return false
+	}
+	const maxBody = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(body, maxBody+1))
+	if err != nil || len(data) > maxBody {
+		return false
+	}
+	data = bytes.TrimSpace(data)
+	if !bytes.HasPrefix(data, []byte("{")) {
+		return quotaProbeStreamCompleted(bytes.NewReader(data))
+	}
+	var result struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(data, &result) == nil && result.ID != "" &&
+		(result.Status == "" || result.Status == "completed") && !openAIResponsesCompletedHasError(data)
 }
 
 // ProbeBilling only calls the xAI billing endpoints. Account usage refreshes

@@ -383,6 +383,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	firstEventType := ""
 	lastEventType := ""
 	upstreamTerminalEvent := ""
+	upstreamInvalidEncryptedContent := false
 	clientDisconnected := false
 	clientDisconnectDrainStartedAt := time.Time{}
 	readTimeout := s.openAIWSReadTimeout()
@@ -417,24 +418,25 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 	resultWithUsage := func() *OpenAIForwardResult {
 		return &OpenAIForwardResult{
-			RequestID:                     responseID,
-			ResponseID:                    responseID,
-			Usage:                         *usage,
-			Model:                         originalModel,
-			UpstreamModel:                 mappedModel,
-			UpstreamResponseModel:         responseModelObserver.Model(),
-			UpstreamResponseModelConflict: responseModelObserver.Conflict(),
-			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
-			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTier(reqBody)),
-			ReasoningEffort:               extractOpenAIReasoningEffort(reqBody, mappedModel, originalModel),
-			Stream:                        reqStream,
-			OpenAIWSMode:                  true,
-			UpstreamTerminalEvent:         upstreamTerminalEvent,
-			ResponseHeaders:               lease.HandshakeHeaders(),
-			Duration:                      time.Since(startTime),
-			FirstTokenMs:                  firstTokenMs,
-			wsScheduleFirstTokenMs:        scheduleFirstTokenMs,
-			ClientDisconnect:              clientDisconnected,
+			RequestID:                       responseID,
+			ResponseID:                      responseID,
+			Usage:                           *usage,
+			Model:                           originalModel,
+			UpstreamModel:                   mappedModel,
+			UpstreamResponseModel:           responseModelObserver.Model(),
+			UpstreamResponseModelConflict:   responseModelObserver.Conflict(),
+			UpstreamResponseServiceTier:     responseModelObserver.ServiceTier(),
+			ServiceTier:                     resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTier(reqBody)),
+			ReasoningEffort:                 extractOpenAIReasoningEffort(reqBody, mappedModel, originalModel),
+			Stream:                          reqStream,
+			OpenAIWSMode:                    true,
+			UpstreamTerminalEvent:           upstreamTerminalEvent,
+			UpstreamInvalidEncryptedContent: upstreamInvalidEncryptedContent,
+			ResponseHeaders:                 lease.HandshakeHeaders(),
+			Duration:                        time.Since(startTime),
+			FirstTokenMs:                    firstTokenMs,
+			wsScheduleFirstTokenMs:          scheduleFirstTokenMs,
+			ClientDisconnect:                clientDisconnected,
 		}
 	}
 
@@ -731,8 +733,13 @@ readLoop:
 			}
 			// error 事件后连接不再可复用，避免回池后污染下一请求。
 			lease.MarkBroken()
+			explicitEncryptedRejection := isOpenAIWSExplicitEncryptedRejection(message, eventType)
 			if !wroteDownstream && canFallback {
-				return nil, wrapOpenAIWSFallback(fallbackReason, errors.New(errMsg))
+				cause := errors.New(errMsg)
+				if explicitEncryptedRejection && fallbackReason == openAIWSFallbackReasonInvalidEncryptedContent {
+					cause = fmt.Errorf("%w: %w", ErrOpenAIInvalidEncryptedContent, cause)
+				}
+				return nil, wrapOpenAIWSFallback(fallbackReason, cause)
 			}
 			statusCode := openAIWSErrorHTTPStatusFromRaw(errCodeRaw, errTypeRaw)
 			setOpsUpstreamError(c, statusCode, errMsg, "")
@@ -747,6 +754,9 @@ readLoop:
 						"message": errMsg,
 					},
 				})
+			}
+			if explicitEncryptedRejection {
+				return nil, fmt.Errorf("%w: openai ws error event: %s", ErrOpenAIInvalidEncryptedContent, errMsg)
 			}
 			return nil, fmt.Errorf("openai ws error event: %s", errMsg)
 		}
@@ -786,6 +796,7 @@ readLoop:
 				markOpenAIWSClientVisibleFailure(c, eventType, message)
 			}
 			upstreamTerminalEvent = s.handleOpenAIWSTerminalTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), message)
+			upstreamInvalidEncryptedContent = isOpenAIWSExplicitEncryptedRejection(message, upstreamTerminalEvent)
 			// A terminal event must be the final JSON document in its WS message.
 			// Ignore any tail for the completed client turn, but never reuse the
 			// ambiguous upstream connection for another request.

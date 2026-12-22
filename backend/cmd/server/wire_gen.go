@@ -609,7 +609,12 @@ func provideAppLifecycle(
 		wg.Wait()
 	}
 
+	stopGrokVideoSettlement := openAIGateway.StartGrokVideoSettlement(apiKeyService)
 	backgroundSteps := []cleanupStep{
+		{"GrokVideoSettlement", func() error {
+			stopGrokVideoSettlement()
+			return nil
+		}},
 		{"OpenAIQuotaAutoResetService", func() error {
 			if openAIAutoReset != nil {
 				openAIAutoReset.Stop()

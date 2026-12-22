@@ -129,6 +129,18 @@ func TestOpenAIHandleStreamingAwareErrorWithCode_EmitsStableClassification(t *te
 	require.Equal(t, http.StatusBadGateway, streamErr.IntendedStatus)
 }
 
+func TestShouldReportOpenAIForwardResultInvalidEncryptedContent(t *testing.T) {
+	require.True(t, shouldReportOpenAIForwardResult(nil))
+	result := &service.OpenAIForwardResult{OpenAIWSMode: true, UpstreamTerminalEvent: "response.failed"}
+	require.True(t, shouldReportOpenAIForwardResult(result))
+	result.UpstreamInvalidEncryptedContent = true
+	require.False(t, shouldReportOpenAIForwardResult(result))
+	require.False(t, openAIForwardSucceededForScheduling(result))
+	result.UpstreamTerminalEvent = "response.completed"
+	require.True(t, shouldReportOpenAIForwardResult(result))
+	require.True(t, openAIForwardSucceededForScheduling(result))
+}
+
 func TestOpenAIForwardSucceededForScheduling(t *testing.T) {
 	require.True(t, openAIForwardSucceededForScheduling(nil))
 	require.True(t, openAIForwardSucceededForScheduling(&service.OpenAIForwardResult{}))
@@ -1790,6 +1802,12 @@ func TestOpenAIChannelForwardModelForScheduler(t *testing.T) {
 }
 
 func TestShouldReportOpenAIWSProxyAccountFailure(t *testing.T) {
+	t.Run("only explicit encrypted content rejection is account neutral", func(t *testing.T) {
+		wrapped := fmt.Errorf("upstream websocket turn: %w", service.ErrOpenAIInvalidEncryptedContent)
+		require.False(t, shouldReportOpenAIWSProxyAccountFailure(wrapped))
+		require.True(t, shouldReportOpenAIWSProxyAccountFailure(errors.New("read failed after invalid_encrypted_content")))
+		require.True(t, shouldReportOpenAIWSProxyAccountFailure(errors.New("upstream http bridge error: status=400")))
+	})
 	t.Run("unsupported client model switch does not penalize account", func(t *testing.T) {
 		err := fmt.Errorf("wrapped ingress turn: %w", newOpenAIWSUnsupportedModelSwitchError("gpt-unsupported"))
 		require.False(t, shouldReportOpenAIWSProxyAccountFailure(err))

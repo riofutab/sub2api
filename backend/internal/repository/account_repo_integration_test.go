@@ -909,14 +909,18 @@ func (s *AccountRepoSuite) TestClearRateLimitIfObservedProtectsRearmed429Generat
 	s.Require().NoError(err)
 	s.Require().NotNil(staleGeneration.RateLimitedAt)
 	s.Require().NotNil(staleGeneration.RateLimitResetAt)
-	cleared, err := s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, *staleGeneration.RateLimitedAt, *staleGeneration.RateLimitResetAt)
+	observed := service.ObservedRateLimit{
+		AccountID: account.ID, Platform: account.Platform, AccountType: account.Type,
+		LimitedAt: *staleGeneration.RateLimitedAt, ResetAt: *staleGeneration.RateLimitResetAt,
+	}
+	cleared, err := s.repo.ClearRateLimitIfObserved(s.ctx, observed)
 	s.Require().NoError(err)
 	s.Require().True(cleared)
 
 	// A newer generation may legitimately re-arm a shorter boundary after the
 	// first generation was cleared. The stale success must not erase it.
 	s.Require().NoError(s.repo.SetRateLimitedIfLater(s.ctx, account.ID, rearmedReset))
-	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, *staleGeneration.RateLimitedAt, *staleGeneration.RateLimitResetAt)
+	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, observed)
 	s.Require().NoError(err)
 	s.Require().False(cleared)
 
@@ -933,7 +937,8 @@ func (s *AccountRepoSuite) TestClearRateLimitIfObservedProtectsRearmed429Generat
 		SetType(service.AccountTypeAPIKey).
 		Save(s.ctx)
 	s.Require().NoError(err)
-	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, *got.RateLimitedAt, *got.RateLimitResetAt)
+	observed.LimitedAt, observed.ResetAt = *got.RateLimitedAt, *got.RateLimitResetAt
+	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, observed)
 	s.Require().NoError(err)
 	s.Require().False(cleared)
 
@@ -943,6 +948,83 @@ func (s *AccountRepoSuite) TestClearRateLimitIfObservedProtectsRearmed429Generat
 	s.Require().NotNil(retyped.RateLimitedAt)
 	s.Require().NotNil(retyped.RateLimitResetAt)
 	s.Require().WithinDuration(rearmedReset, *retyped.RateLimitResetAt, time.Second)
+}
+
+func (s *AccountRepoSuite) TestClearRateLimitIfObservedPreservesIndependentBlocks() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "codex-probe", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
+	})
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	limited := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	overload := reset.Add(time.Minute)
+	_, err := s.client.Account.UpdateOneID(account.ID).
+		SetRateLimitedAt(limited).SetRateLimitResetAt(reset).
+		SetSchedulable(false).SetOverloadUntil(overload).Save(s.ctx)
+	s.Require().NoError(err)
+
+	observed := service.ObservedRateLimit{
+		AccountID: account.ID, Platform: account.Platform, AccountType: account.Type,
+		LimitedAt: limited, ResetAt: reset,
+	}
+	// A stale probe can have the same reset deadline as a new 429.
+	stale := observed
+	stale.LimitedAt = limited.Add(-time.Minute)
+	cleared, err := s.repo.ClearRateLimitIfObserved(s.ctx, stale)
+	s.Require().NoError(err)
+	s.Require().False(cleared)
+	stale = observed
+	stale.ResetAt = reset.Add(-time.Minute)
+	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, stale)
+	s.Require().NoError(err)
+	s.Require().False(cleared)
+	stale = observed
+	stale.Platform = service.PlatformAnthropic
+	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, stale)
+	s.Require().NoError(err)
+	s.Require().False(cleared)
+
+	// A payment or policy failure may land while the quota probe is in flight.
+	_, err = s.client.Account.UpdateOneID(account.ID).SetStatus(service.StatusError).Save(s.ctx)
+	s.Require().NoError(err)
+	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, observed)
+	s.Require().NoError(err)
+	s.Require().False(cleared)
+	_, err = s.client.Account.UpdateOneID(account.ID).SetStatus(service.StatusActive).Save(s.ctx)
+	s.Require().NoError(err)
+
+	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, observed)
+	s.Require().NoError(err)
+	s.Require().True(cleared)
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Nil(got.RateLimitedAt)
+	s.Require().Nil(got.RateLimitResetAt)
+	s.Require().False(got.Schedulable)
+	s.Require().NotNil(got.OverloadUntil)
+	s.Require().True(got.OverloadUntil.Equal(overload))
+}
+
+func (s *AccountRepoSuite) TestClearRateLimitIfObservedRejectsRepeated429() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "repeated-429", Platform: service.PlatformGrok, Type: service.AccountTypeOAuth,
+	})
+	reset := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	s.Require().NoError(s.repo.SetRateLimitedIfLater(s.ctx, account.ID, reset))
+	for _, next := range []time.Time{reset, reset.Add(-time.Minute)} {
+		before, err := s.repo.GetByID(s.ctx, account.ID)
+		s.Require().NoError(err)
+		s.Require().NoError(s.repo.SetRateLimitedIfLater(s.ctx, account.ID, next))
+		cleared, err := s.repo.ClearRateLimitIfObserved(s.ctx, service.ObservedRateLimit{
+			AccountID: account.ID, Platform: account.Platform, AccountType: account.Type,
+			LimitedAt: *before.RateLimitedAt, ResetAt: *before.RateLimitResetAt,
+		})
+		s.Require().NoError(err)
+		s.Require().False(cleared)
+		after, err := s.repo.GetByID(s.ctx, account.ID)
+		s.Require().NoError(err)
+		s.Require().True(after.RateLimitedAt.After(*before.RateLimitedAt))
+		s.Require().True(after.RateLimitResetAt.Equal(reset))
+	}
 }
 
 func (s *AccountRepoSuite) TestClearRateLimit() {

@@ -121,11 +121,21 @@ func (s *grokMediaSlotsCache) assertReleased(t *testing.T) {
 
 type grokMediaSlotBindings struct {
 	testutil.StubGatewayCache
-	owner   int64
-	writes  int
-	key     string
-	billed  map[string]bool
-	pending map[string][]byte
+	service.GrokVideoSettlementQueue
+	scheduled time.Time
+	owner     int64
+	writes    int
+	key       string
+	billed    map[string]bool
+	pending   map[string][]byte
+}
+
+func (s *grokMediaSlotBindings) ScheduleGrokVideoSettlement(ctx context.Context, key string, data []byte, ttl time.Duration, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.scheduled = at
+	return s.SetGrokVideoPendingBilling(ctx, key, data, ttl)
 }
 
 func (s *grokMediaSlotBindings) SetGrokVideoPendingBilling(_ context.Context, key string, body []byte, _ time.Duration) error {
@@ -410,6 +420,39 @@ func TestGrokMediaVideoLookupOwnerIsolation(t *testing.T) {
 	}
 }
 
+func TestGrokVideoCreatesScheduleSettlementWithoutPolling(t *testing.T) {
+	for name, create := range map[string]func(*OpenAIGatewayHandler, *gin.Context){
+		"generation": (*OpenAIGatewayHandler).GrokVideoGeneration,
+		"edit":       (*OpenAIGatewayHandler).GrokVideoEdit,
+		"extension":  (*OpenAIGatewayHandler).GrokVideoExtension,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, slots, bindings, upstream := newGrokMediaSlotHandler(t, false, false)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			accept := upstream.call
+			upstream.call = func(req *http.Request, id int64) (*http.Response, error) {
+				cancel() // client disconnects as the upstream accepts the task
+				return accept(req, id)
+			}
+			c, w := grokMediaSlotContext(ctx, true)
+			create(h, c)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			slots.assertReleased(t)
+			require.Equal(t, 1, upstream.calls)
+			require.Empty(t, bindings.billed)
+			require.False(t, bindings.scheduled.IsZero())
+			var pending service.GrokVideoPendingBilling
+			require.NoError(t, json.Unmarshal(bindings.pending["10:20:task"], &pending))
+			require.NotNil(t, pending.Settlement)
+			require.Equal(t, bindings.owner, pending.Settlement.AccountID)
+			require.Equal(t, int64(24), pending.Settlement.GroupID)
+			require.Equal(t, service.PlatformGrok, pending.Settlement.QuotaPlatform)
+			require.Equal(t, 6, pending.VideoDurationSeconds)
+		})
+	}
+}
+
 func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 	h, _, bindings, _ := newGrokMediaSlotHandler(t, false, false)
 	c, _ := grokMediaSlotContext(context.Background(), false)
@@ -419,7 +462,7 @@ func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 	result := &service.OpenAIForwardResult{ResponseID: "task", Model: "grok-imagine-video",
 		VideoCount: 1, VideoDurationSeconds: 6}
 	for i := range 20 {
-		bill := prepareGrokVideoCompletionBilling(c.Request.Context(), h, zap.NewNop(), key, subject, "task", result)
+		bill := prepareGrokVideoCompletionBilling(c.Request.Context(), h, zap.NewNop(), key, subject, nil, nil, "task", result)
 		if i == 0 {
 			require.NotNil(t, bill)
 			require.Equal(t, service.StableGrokVideoBillingRequestID("task"), bill.RequestID)
@@ -428,4 +471,24 @@ func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 		}
 	}
 	require.Len(t, bindings.billed, 1)
+}
+
+func TestGrokVideoPollRejectsChangedBillingSource(t *testing.T) {
+	h, _, bindings, _ := newGrokMediaSlotHandler(t, false, false)
+	c, _ := grokMediaSlotContext(t.Context(), false)
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	require.True(t, ok)
+	key.Group.SubscriptionType = service.SubscriptionTypeSubscription
+	subject := middleware2.AuthSubject{UserID: 10}
+	account := &service.Account{ID: 1}
+	job := &service.GrokVideoSettlement{AccountID: 1, GroupID: 24, SubscriptionID: 77}
+	require.NoError(t, h.gatewayService.StoreGrokVideoPendingBilling(t.Context(), "task", 10, 20, service.GrokVideoPendingBilling{
+		Model: "grok-imagine-video", Settlement: job,
+	}))
+	for _, sub := range []*service.UserSubscription{nil, {ID: 78, UserID: 10, GroupID: 24}} {
+		bill := prepareGrokVideoCompletionBilling(t.Context(), h, zap.NewNop(), key, subject, account, sub, "task",
+			&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 6})
+		require.Nil(t, bill)
+	}
+	require.Empty(t, bindings.billed)
 }

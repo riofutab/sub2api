@@ -2447,24 +2447,22 @@ func (r *accountRepository) SetRateLimited(ctx context.Context, id int64, resetA
 // requests may finish concurrently, so an older response must not overwrite a
 // later reset boundary observed by another request or instance.
 func (r *accountRepository) SetRateLimitedIfLater(ctx context.Context, id int64, resetAt time.Time) error {
-	now := time.Now()
-	updated, err := r.client.Account.Update().
-		Where(
-			dbaccount.IDEQ(id),
-			dbaccount.Or(
-				dbaccount.RateLimitResetAtIsNil(),
-				dbaccount.RateLimitResetAtLT(resetAt),
-			),
-		).
-		SetRateLimitedAt(now).
-		SetRateLimitResetAt(resetAt).
-		Save(ctx)
+	// Every new 429 invalidates in-flight successes, even when the deadline
+	// stays the same. Advance the observation at PostgreSQL's time precision.
+	result, err := clientFromContext(ctx, r.client).ExecContext(ctx, `
+		UPDATE accounts SET
+			rate_limited_at = GREATEST(clock_timestamp(), rate_limited_at + INTERVAL '1 microsecond'),
+			rate_limit_reset_at = GREATEST(rate_limit_reset_at, $2),
+			updated_at = NOW()
+		WHERE id = $1 AND deleted_at IS NULL`, id, resetAt)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
 	if err != nil {
 		return err
 	}
 	if updated == 0 {
-		// This instance may not have observed the later value written elsewhere.
-		// Refresh its local scheduler snapshot even though no outbox event is needed.
 		r.syncSchedulerAccountSnapshot(ctx, id)
 		return nil
 	}
@@ -2475,17 +2473,19 @@ func (r *accountRepository) SetRateLimitedIfLater(ctx context.Context, id int64,
 	return nil
 }
 
-// ClearRateLimitIfObserved clears exactly the Grok rate-limit generation seen
-// by a successful request. Matching both timestamps prevents a stale success
-// from erasing a later clear/re-arm generation with an equal or shorter reset.
-func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+// ClearRateLimitIfObserved clears only the account cooldown seen before the
+// probe. A later 429 can have the same deadline, or even a shorter one.
+func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, observed service.ObservedRateLimit) (bool, error) {
+	id := observed.AccountID
 	updated, err := r.client.Account.Update().
 		Where(
 			dbaccount.IDEQ(id),
-			dbaccount.PlatformEQ(service.PlatformGrok),
-			dbaccount.TypeEQ(service.AccountTypeOAuth),
-			dbaccount.RateLimitedAtEQ(observedLimitedAt),
-			dbaccount.RateLimitResetAtEQ(observedResetAt),
+			dbaccount.PlatformEQ(observed.Platform),
+			dbaccount.TypeEQ(observed.AccountType),
+			dbaccount.ParentAccountIDIsNil(),
+			dbaccount.StatusEQ(service.StatusActive),
+			dbaccount.RateLimitedAtEQ(observed.LimitedAt),
+			dbaccount.RateLimitResetAtEQ(observed.ResetAt),
 		).
 		ClearRateLimitedAt().
 		ClearRateLimitResetAt().

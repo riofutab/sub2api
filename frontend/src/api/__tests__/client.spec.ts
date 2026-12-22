@@ -330,6 +330,23 @@ describe('API Client', () => {
   // --- 401 Token 刷新 ---
 
   describe('401 Token 刷新', () => {
+    it.each([false, true])('过期的用户信息请求返回 401 时不清除或借用新会话（有刷新令牌 %s）', async (hasRefresh) => {
+      const { getCurrentUser } = await import('@/api/auth')
+      localStorage.setItem('auth_token', 'old-token')
+      const refresh = vi.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected refresh'))
+      let current = true
+      apiClient.defaults.adapter = async (config) => {
+        current = false
+        localStorage.setItem('auth_token', 'new-token')
+        if (hasRefresh) localStorage.setItem('refresh_token', 'new-refresh')
+        return Promise.reject({ config, response: { status: 401, data: {} } })
+      }
+      await expect(getCurrentUser(() => current)).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(refresh).not.toHaveBeenCalled()
+      expect(localStorage.getItem('auth_token')).toBe('new-token')
+      expect(sessionStorage.getItem('auth_expired')).toBeNull()
+    })
+
     it.each(['OPENAI_QUOTA_UPSTREAM_ERROR', 'OPENAI_QUOTA_RESET_UPSTREAM_ERROR'])(
       '上游额度 401 (%s) 不刷新管理员会话，也不重试请求',
       async (reason) => {

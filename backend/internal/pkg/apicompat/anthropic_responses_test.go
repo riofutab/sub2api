@@ -15,6 +15,55 @@ import (
 // AnthropicToResponses tests
 // ---------------------------------------------------------------------------
 
+func TestClaude56ResponsesStopReasons(t *testing.T) {
+	for _, tc := range []struct{ reason, status string }{
+		{"model_context_window_exceeded", "incomplete"},
+		{"schema_enforcement_failed", "failed"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			usage := AnthropicUsage{InputTokens: 7, CacheReadInputTokens: 3, OutputTokens: 5}
+			buffered := AnthropicToResponsesResponse(&AnthropicResponse{
+				Model: "claude-sonnet-5-6", StopReason: AnthropicStopReasonPtr(tc.reason), Usage: usage,
+			})
+			require.Equal(t, tc.status, buffered.Status)
+			require.Equal(t, 15, buffered.Usage.TotalTokens)
+			if tc.status == "failed" {
+				require.NotNil(t, buffered.Error)
+				require.Equal(t, tc.reason, buffered.Error.Code)
+				require.Nil(t, buffered.IncompleteDetails)
+			} else {
+				require.Equal(t, &ResponsesIncompleteDetails{Reason: "max_output_tokens"}, buffered.IncompleteDetails)
+				require.Nil(t, buffered.Error)
+			}
+			for _, disconnected := range []bool{false, true} {
+				state := NewAnthropicEventToResponsesState()
+				state.CreatedSent = true
+				AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+					Type: "message_delta", Delta: &AnthropicDelta{StopReason: tc.reason}, Usage: &usage,
+				}, state)
+				var events []ResponsesStreamEvent
+				if disconnected {
+					events = FinalizeAnthropicResponsesStream(state)
+				} else {
+					events = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{Type: "message_stop"}, state)
+				}
+				require.Len(t, events, 1)
+				require.Equal(t, "response."+tc.status, events[0].Type)
+				require.NotNil(t, events[0].Response)
+				require.Equal(t, tc.status, events[0].Response.Status)
+				require.Equal(t, buffered.Error, events[0].Response.Error)
+				require.Equal(t, buffered.IncompleteDetails, events[0].Response.IncompleteDetails)
+				require.Equal(t, buffered.Usage, events[0].Response.Usage)
+				sse, err := ResponsesEventToSSE(events[0])
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(sse, "event: response."+tc.status+"\ndata: "))
+				require.Contains(t, sse, `"total_tokens":15`)
+				require.Empty(t, FinalizeAnthropicResponsesStream(state))
+			}
+		})
+	}
+}
+
 func TestAnthropicToResponses_BasicText(t *testing.T) {
 	req := &AnthropicRequest{
 		Model:     "gpt-5.2",
@@ -1952,9 +2001,15 @@ func TestOpus55ResponsesAdaptiveThinkingAndToolChoice(t *testing.T) {
 	require.Equal(t, "adaptive", old.Thinking.Type)
 }
 
-func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
+func TestClaudeSignedThinkingResponsesRoundTrip(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) { testSignedThinkingResponsesRoundTrip(t, model) })
+	}
+}
+
+func testSignedThinkingResponsesRoundTrip(t *testing.T, model string) {
 	block := AnthropicContentBlock{Type: "thinking", Thinking: "", Signature: "upstream-signed-block"}
-	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: "claude-opus-5-5", Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
+	response := AnthropicToResponsesResponse(&AnthropicResponse{Model: model, Content: []AnthropicContentBlock{block, {Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{}`)}}})
 	require.Len(t, response.Output, 2)
 	require.NotEmpty(t, response.Output[0].EncryptedContent)
 	raw, err := json.Marshal(response.Output)
@@ -1964,7 +2019,7 @@ func TestOpus55SignedThinkingResponsesRoundTrip(t *testing.T) {
 	items = append(items, ResponsesInputItem{Type: "function_call_output", CallID: response.Output[1].CallID, Output: "ok"})
 	raw, err = json.Marshal(items)
 	require.NoError(t, err)
-	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: "claude-opus-5-5", Input: raw})
+	converted, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: model, Input: raw})
 	require.NoError(t, err)
 	require.Len(t, converted.Messages, 2)
 	var blocks []AnthropicContentBlock
@@ -2150,5 +2205,23 @@ func TestGPT61SolCacheOptionsAndBreakpointsSurviveChatBridge(t *testing.T) {
 		require.Equal(t, effort, out.Reasoning.Effort)
 		require.JSONEq(t, `{"ttl":"30m","mode":"explicit"}`, string(out.PromptCacheOptions))
 		require.Contains(t, string(out.Input), "prompt_cache_breakpoint")
+	}
+}
+
+func TestClaude56ResponsesAdaptiveThinking(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		req := &ResponsesRequest{Model: model, Input: json.RawMessage(`"hello"`)}
+		out, err := ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, "adaptive", out.Thinking.Type)
+		require.Equal(t, "medium", out.OutputConfig.Effort)
+		req.Reasoning = &ResponsesReasoning{Effort: "none"}
+		_, err = ResponsesToAnthropicRequest(req)
+		require.Error(t, err)
+		req.Reasoning = nil
+		temp := 1.0
+		req.Temperature = &temp
+		_, err = ResponsesToAnthropicRequest(req)
+		require.ErrorContains(t, err, "temperature")
 	}
 }

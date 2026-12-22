@@ -173,10 +173,18 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// The accepted wire body, including policy filtering, owns the billing tier.
 	// ReplaceBody refreshes Speed for native and passthrough success/partial usage.
 	defer func() {
-		if result != nil {
-			if tier := anthropicSpeedServiceTier(account, parsed.Speed, anthropicSpeedModel(parsed, result)); tier != nil {
-				result.ServiceTier = tier
-			}
+		if result == nil || parsed.Speed != "fast" {
+			return
+		}
+		model := anthropicSpeedModel(parsed, result)
+		// Opus 5.6 Fast is offered only on Google Cloud. A compatible endpoint
+		// can accept speed without honoring it. Require usage.speed confirmation
+		// before applying a premium, including on partial streaming responses.
+		if claude.Claude56ModelID(model) == "claude-opus-5-6" && result.UpstreamResponseServiceTier != "fast" {
+			return
+		}
+		if tier := anthropicSpeedServiceTier(account, parsed.Speed, model); tier != nil {
+			result.ServiceTier = tier
 		}
 	}()
 	beginUpstreamResponseModelObservation(c)

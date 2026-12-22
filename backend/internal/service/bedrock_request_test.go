@@ -8,6 +8,45 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestClaude56BedrockProfilesAndEffort(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) {
+			global := "global.anthropic." + model
+			account := &Account{Platform: PlatformAnthropic, Type: AccountTypeBedrock, Credentials: map[string]any{
+				"aws_region": "us-east-1", "model_mapping": map[string]any{"mapped": global},
+			}}
+			id, ok := ResolveBedrockModelID(account, model)
+			require.True(t, ok)
+			require.Equal(t, "us.anthropic."+model, id)
+			account.Credentials["aws_region"] = "eu-west-1"
+			for _, requested := range []string{model, global} {
+				_, ok = ResolveBedrockModelID(account, requested)
+				require.False(t, ok, "a client cannot opt in to global routing")
+			}
+			id, ok = ResolveBedrockModelID(account, "mapped")
+			require.True(t, ok)
+			require.Equal(t, global, id)
+			account.Credentials["aws_force_global"] = "true"
+			id, ok = ResolveBedrockModelID(account, model)
+			require.True(t, ok)
+			require.Equal(t, global, id)
+			body, err := PrepareBedrockRequestBodyWithTokens([]byte(`{"output_config":{"effort":"high"},"max_tokens":100}`), id, nil, false)
+			require.NoError(t, err)
+			require.Equal(t, "high", gjson.GetBytes(body, "output_config.effort").String())
+
+			account.Credentials["aws_region"] = "ap-south-1"
+			account.Credentials["aws_force_global"] = "false"
+			id, ok = ResolveBedrockModelID(account, model)
+			if model == "claude-sonnet-5-6" {
+				require.True(t, ok)
+				require.Equal(t, "in.anthropic."+model, id)
+			} else {
+				require.False(t, ok)
+			}
+		})
+	}
+}
+
 func TestPrepareBedrockRequestBody_BasicFields(t *testing.T) {
 	input := `{"model":"claude-opus-4-6","stream":true,"max_tokens":1024,"messages":[{"role":"user","content":"hi"}]}`
 	result, err := PrepareBedrockRequestBody([]byte(input), "us.anthropic.claude-opus-4-6-v1", "")
