@@ -45,6 +45,23 @@ func TestGrokVideoSettlementRetryCommitsOneDebitAndOneUsageRow(t *testing.T) {
 		Name: uuid.NewString(), Platform: service.PlatformGrok, Type: service.AccountTypeAPIKey,
 	})
 	taskID := "task:" + uuid.NewString()
+	requestID := service.StableGrokVideoBillingRequestID(taskID)
+	// Settlement commits outside a test transaction. Remove this fixture so
+	// later dashboard tests do not count its request or active user.
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := integrationDB.ExecContext(cleanupCtx, "DELETE FROM usage_logs WHERE request_id=$1 AND api_key_id=$2", requestID, apiKey.ID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(cleanupCtx, "DELETE FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2", requestID, apiKey.ID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(cleanupCtx, "DELETE FROM api_keys WHERE id=$1", apiKey.ID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(cleanupCtx, "DELETE FROM accounts WHERE id=$1", account.ID)
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(cleanupCtx, "DELETE FROM users WHERE id=$1", user.ID)
+		require.NoError(t, err)
+	})
 	require.NoError(t, gateway.StoreGrokVideoPendingBilling(ctx, taskID, user.ID, apiKey.ID, service.GrokVideoPendingBilling{
 		Model: "grok-imagine-video-1.5", VideoDurationSeconds: 8, VideoResolution: "720p",
 		Settlement: &service.GrokVideoSettlement{AccountID: account.ID, QuotaPlatform: service.PlatformGrok},
@@ -83,7 +100,6 @@ func TestGrokVideoSettlementRetryCommitsOneDebitAndOneUsageRow(t *testing.T) {
 
 	var balance, actual float64
 	var claims, rows int
-	requestID := service.StableGrokVideoBillingRequestID(taskID)
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT balance FROM users WHERE id=$1", user.ID).Scan(&balance))
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2", requestID, apiKey.ID).Scan(&claims))
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT COUNT(*), COALESCE(SUM(actual_cost),0) FROM usage_logs WHERE request_id=$1 AND api_key_id=$2", requestID, apiKey.ID).Scan(&rows, &actual))
