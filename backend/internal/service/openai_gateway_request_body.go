@@ -86,14 +86,22 @@ func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account) bool {
 // non-reasoning model. Treat that catalog-only "none" value as omission for
 // compatible upstreams, while preserving official OpenAI request semantics.
 func filterOpenAIResponsesNoneReasoningEffortForAccount(account *Account, body []byte) ([]byte, error) {
+	return filterOpenAIResponsesNoneForModel(account, body, "")
+}
+
+func filterOpenAIResponsesNoneForModel(account *Account, body []byte, model string) ([]byte, error) {
 	if len(body) == 0 || shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
 		return body, nil
 	}
+	if model == "" {
+		model = resolveOpenAIForwardModel(account, gjson.GetBytes(body, "model").String(), "")
+	}
+	keepNone := isDeepSeekCodexModel(model)
 
 	out := body
 	for _, path := range []string{"reasoning.effort", "reasoning_effort"} {
 		effort := gjson.GetBytes(out, path)
-		if effort.Type != gjson.String || !strings.EqualFold(strings.TrimSpace(effort.String()), "none") {
+		if keepNone || effort.Type != gjson.String || !strings.EqualFold(strings.TrimSpace(effort.String()), "none") {
 			continue
 		}
 		next, err := sjson.DeleteBytes(out, path)
@@ -114,6 +122,13 @@ func filterOpenAIResponsesNoneReasoningEffortForAccount(account *Account, body [
 
 func deleteOpenAIResponsesNoneReasoningEffortFromObject(account *Account, body map[string]any) {
 	if body == nil || shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
+		return
+	}
+	model, _ := body["model"].(string)
+	if isDeepSeekCodexModel(resolveOpenAIForwardModel(account, model, "")) {
+		if r, ok := body["reasoning"].(map[string]any); ok && len(r) == 0 {
+			delete(body, "reasoning")
+		}
 		return
 	}
 	if effort, ok := body["reasoning_effort"].(string); ok && strings.EqualFold(strings.TrimSpace(effort), "none") {

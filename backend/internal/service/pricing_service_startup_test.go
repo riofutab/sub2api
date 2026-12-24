@@ -123,10 +123,10 @@ func TestPricingStartupBackgroundCheckKeepsLocalDataWhenHashFetchFails(t *testin
 	require.NoError(t, svc.checkAndUpdatePricing())
 
 	require.Eventually(t, func() bool {
-		return logs.ContainsMessage("Failed to fetch remote hash on startup: hash endpoint unreachable")
+		return logs.ContainsMessage("Failed to fetch remote hash on startup: gave up after 3 attempt(s): hash endpoint unreachable")
 	}, 2*time.Second, 10*time.Millisecond, "哈希获取失败应记日志")
 	hashCalls, downloads := remote.counts()
-	require.Equal(t, 1, hashCalls)
+	require.Equal(t, pricingRemoteFetchAttempts, hashCalls)
 	require.Zero(t, downloads)
 	p := svc.GetModelPricing("remote-model")
 	require.NotNil(t, p)
