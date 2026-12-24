@@ -429,7 +429,7 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBodyStripsReasoningConten
 }
 
 func TestDeepSeekResponsesNoneIsNotAPlaceholder(t *testing.T) {
-	account := rawChatCompletionsTestAccount()
+	account := structuredInputRetryTestAccount()
 	account.Credentials["model_mapping"] = map[string]any{"alias": "deepseek-flash", "deepseek-other": "gpt-5.4"}
 	for _, model := range []string{"deepseek-v4-pro", "alias", "deepseek-other"} {
 		t.Run(model, func(t *testing.T) {
@@ -446,7 +446,7 @@ func TestDeepSeekResponsesNoneIsNotAPlaceholder(t *testing.T) {
 }
 
 func TestDeepSeekResponsesNoneEffectiveModelAndEmptyObject(t *testing.T) {
-	account := rawChatCompletionsTestAccount()
+	account := structuredInputRetryTestAccount()
 	for _, tc := range []struct {
 		body, model string
 		keep        bool

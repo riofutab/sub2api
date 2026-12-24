@@ -2075,10 +2075,10 @@ func TestDeepSeekChatThinkingToggle(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
 			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"test stop"}}`))}}
-			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
-			account := rawChatCompletionsTestAccount()
+			svc := &OpenAIGatewayService{cfg: structuredInputRetryTestConfig(), httpUpstream: upstream}
+			account := structuredInputRetryTestAccount()
 			account.Credentials["model_mapping"] = map[string]any{"alias": tc.model}
-			account.Extra = map[string]any{"openai_responses_supported": !tc.raw}
+			account.Extra[openai_compat.ExtraKeyResponsesSupported] = !tc.raw
 			if tc.raw {
 				upstream.resp.StatusCode = http.StatusOK
 				upstream.resp.Body = io.NopCloser(strings.NewReader(`{"id":"chatcmpl_test","object":"chat.completion","model":"deepseek-flash","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
