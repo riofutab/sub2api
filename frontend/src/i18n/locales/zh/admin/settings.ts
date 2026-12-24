@@ -791,7 +791,7 @@ export default {
         visibilityUser: '普通用户',
         visibilityAdmin: '管理员',
         appendParams: '传递 iframe 参数',
-        appendParamsHint: '开启后会向页面 URL 追加用户、令牌、主题、语言和来源等参数；关闭后保持原始 URL 不变。',
+        appendParamsHint: '仅将勾选的参数添加到页面网址。请只对可信页面开启 token、user_id 和 src_url，获取 token 的页面能以当前用户身份访问系统。',
         add: '添加菜单项',
         remove: '删除',
         moveUp: '上移',

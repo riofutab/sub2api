@@ -7077,12 +7077,13 @@
                       class="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-gray-200 p-3 text-xs dark:border-dark-600 sm:grid-cols-4"
                     >
                       <label
-                        v-for="paramKey in embeddedParamKeyOptions"
+                        v-for="paramKey in EMBEDDED_QUERY_PARAM_KEYS"
                         :key="paramKey"
                         class="flex items-center gap-2 text-gray-600 dark:text-gray-300"
                       >
                         <input
                           :checked="getMenuItemEmbeddedParamKeys(item).includes(paramKey)"
+                          :data-embed-param="paramKey"
                           type="checkbox"
                           class="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
                           @change="toggleMenuItemEmbeddedParamKey(item, paramKey, ($event.target as HTMLInputElement).checked)"
@@ -9244,6 +9245,7 @@ import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeys
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
+import { DEFAULT_EMBEDDED_QUERY_PARAM_KEYS, EMBEDDED_QUERY_PARAM_KEYS } from "@/utils/embedded-url";
 import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
@@ -11056,18 +11058,16 @@ function addMenuItem() {
     icon_svg: "",
     url: "",
     append_embed_params: true,
-    embedded_param_keys: [...embeddedParamKeyOptions],
+    embedded_param_keys: [...DEFAULT_EMBEDDED_QUERY_PARAM_KEYS],
     visibility: "user",
     sort_order: form.custom_menu_items.length,
   });
 }
 
-const embeddedParamKeyOptions = ["user_id", "token", "theme", "lang", "ui_mode", "src_host", "src_url"];
-
 function getMenuItemEmbeddedParamKeys(item: { embedded_param_keys?: string[] }) {
   return Array.isArray(item.embedded_param_keys)
     ? item.embedded_param_keys
-    : embeddedParamKeyOptions;
+    : DEFAULT_EMBEDDED_QUERY_PARAM_KEYS;
 }
 
 function toggleMenuItemEmbeddedParamKey(item: { embedded_param_keys?: string[] }, key: string, checked: boolean) {
@@ -11077,7 +11077,7 @@ function toggleMenuItemEmbeddedParamKey(item: { embedded_param_keys?: string[] }
   } else {
     keys.delete(key);
   }
-  item.embedded_param_keys = embeddedParamKeyOptions.filter((paramKey) => keys.has(paramKey));
+  item.embedded_param_keys = EMBEDDED_QUERY_PARAM_KEYS.filter((paramKey) => keys.has(paramKey));
 }
 
 function removeMenuItem(index: number) {

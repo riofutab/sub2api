@@ -89,8 +89,9 @@ describe('custom page open button', () => {
   it('preserves the embedded URL, secure link attributes, and normal clicks with small pointer movements', async () => {
     const { wrapper, button } = mountEmbed()
     expect(button.href).toBe(wrapper.get('iframe').attributes('src'))
-    expect(button.href).toContain('user_id=7')
-    expect(button.href).toContain('token=test-token')
+    expect(button.href).not.toContain('user_id=')
+    expect(button.href).not.toContain('token=')
+    expect(button.href).not.toContain('src_url=')
     expect(button.target).toBe('_blank')
     expect(button.rel).toBe('noopener noreferrer')
     await pointer(button, 'pointerdown', 700, 24)
@@ -99,6 +100,13 @@ describe('custom page open button', () => {
     expect(button.style.left).toBe('')
     expect(click(button).defaultPrevented).toBe(false)
     expect(click(button, 0).defaultPrevented).toBe(false)
+  })
+
+  it('uses the same explicitly selected parameters for the iframe and new tab', () => {
+    Object.assign(appStore.cachedPublicSettings.custom_menu_items[0], { embedded_param_keys: ['user_id', 'token'] })
+    const { wrapper, button } = mountEmbed()
+    expect(button.href).toBe(wrapper.get('iframe').attributes('src'))
+    expect(Object.fromEntries(new URL(button.href).searchParams)).toEqual({ user_id: '7', token: 'test-token' })
   })
 
   it('captures the pointer across iframe content and suppresses only the click following a drag', async () => {

@@ -99,17 +99,14 @@ curl -X POST "${BASE}/api/v1/admin/users/123/balance" \
   }'
 ```
 
-### 4) 购买页 / 自定义页面 URL Query 透传（iframe / 新窗口一致）
-当 Sub2API 打开 `purchase_subscription_url` 或用户侧自定义页面 iframe URL 时，会统一追加：
-- `user_id`
-- `token`
-- `theme`（`light` / `dark`）
-- `lang`（例如 `zh` / `en`，用于向嵌入页传递当前界面语言）
-- `ui_mode`（固定 `embedded`）
+### 4) 自定义页面 URL 参数（iframe 与新窗口一致）
 
-示例：
+自定义菜单打开外部页面时，默认仅追加 `theme`、`lang`、`ui_mode=embedded` 和 `src_host`。关闭参数透传或取消全部勾选后，页面使用原始网址。
+
+`user_id`、`token` 和完整来源网址 `src_url` 需要单独勾选。已保存的参数列表仍然生效，请在升级后检查旧菜单。只对受信任的页面启用这些参数，网址中的令牌可能进入访问日志和浏览记录。
+
 ```text
-https://pay.example.com/pay?user_id=123&token=<jwt>&theme=light&lang=zh&ui_mode=embedded
+https://pay.example.com/pay?theme=light&lang=zh&ui_mode=embedded&src_host=https%3A%2F%2Fapp.example.com
 ```
 
 ### 5) 失败处理建议
@@ -219,17 +216,14 @@ curl -X POST "${BASE}/api/v1/admin/users/123/balance" \
   }'
 ```
 
-### 4) Purchase / Custom Page URL query forwarding (iframe and new tab)
-When Sub2API opens `purchase_subscription_url` or a user-facing custom page iframe URL, it appends:
-- `user_id`
-- `token`
-- `theme` (`light` / `dark`)
-- `lang` (for example `zh` / `en`, used to pass the current UI language to the embedded page)
-- `ui_mode` (fixed: `embedded`)
+### 4) Custom page URL parameters in iframes and new tabs
 
-Example:
+Custom menus append only `theme`, `lang`, `ui_mode=embedded` and `src_host` by default. Turning off parameter forwarding or clearing all selections keeps the URL unchanged.
+
+Select `user_id`, `token` or the full source URL `src_url` individually to enable them. Review existing menus after upgrading because saved selections remain in effect. Enable these fields only for trusted destinations. Tokens in URLs can appear in access logs and browser history.
+
 ```text
-https://pay.example.com/pay?user_id=123&token=<jwt>&theme=light&lang=zh&ui_mode=embedded
+https://pay.example.com/pay?theme=light&lang=en&ui_mode=embedded&src_host=https%3A%2F%2Fapp.example.com
 ```
 
 ### 5) Failure handling recommendations

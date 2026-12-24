@@ -25,7 +25,7 @@ describe('embedded-url', () => {
     vi.restoreAllMocks()
   })
 
-  it('adds embedded query parameters including locale and source context', () => {
+  it('only includes display settings and source origin by default', () => {
     const result = buildEmbeddedUrl(
       'https://pay.example.com/checkout?plan=pro',
       42,
@@ -36,13 +36,24 @@ describe('embedded-url', () => {
 
     const url = new URL(result)
     expect(url.searchParams.get('plan')).toBe('pro')
-    expect(url.searchParams.get('user_id')).toBe('42')
-    expect(url.searchParams.get('token')).toBe('token-123')
+    expect(url.searchParams.has('user_id')).toBe(false)
+    expect(url.searchParams.has('token')).toBe(false)
     expect(url.searchParams.get('theme')).toBe('dark')
     expect(url.searchParams.get('lang')).toBe('zh-CN')
     expect(url.searchParams.get('ui_mode')).toBe('embedded')
     expect(url.searchParams.get('src_host')).toBe('https://app.example.com')
-    expect(url.searchParams.get('src_url')).toBe('https://app.example.com/user/purchase')
+    expect(url.searchParams.has('src_url')).toBe(false)
+  })
+
+  it('allows explicit forwarding and respects an empty selection', () => {
+    const base = 'https://pay.example.com/checkout'
+    const url = new URL(buildEmbeddedUrl(base, 42, 'token-123', 'dark', 'zh-CN', {
+      paramKeys: ['user_id', 'token', 'src_url'],
+    }))
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      user_id: '42', token: 'token-123', src_url: 'https://app.example.com/user/purchase',
+    })
+    expect(buildEmbeddedUrl(base, 42, 'token-123', 'dark', 'zh-CN', { paramKeys: [] })).toBe(base)
   })
 
   it('omits optional params when they are empty', () => {

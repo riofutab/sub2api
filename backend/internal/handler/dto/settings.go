@@ -17,7 +17,7 @@ type CustomMenuItem struct {
 	Visibility        string   `json:"visibility"` // "user" or "admin"
 	SortOrder         int      `json:"sort_order"`
 	AppendEmbedParams *bool    `json:"append_embed_params,omitempty"`
-	EmbeddedParamKeys []string `json:"embedded_param_keys,omitempty"`
+	EmbeddedParamKeys []string `json:"embedded_param_keys,omitzero"`
 	HideOpenButton    bool     `json:"hide_open_button,omitempty"`
 }
 

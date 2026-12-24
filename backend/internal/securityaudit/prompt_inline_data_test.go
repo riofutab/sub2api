@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"image"
 	"image/gif"
 	"image/jpeg"
@@ -183,7 +184,9 @@ func TestExtractPromptSnapshotOmitsSerializedInlineImageHistory(t *testing.T) {
 	require.Contains(t, snapshot.ScanText, "Previous turn history:")
 	require.Contains(t, snapshot.ScanText, "Please continue.")
 	require.Less(t, snapshot.PromptLength, 1000)
-	require.NotContains(t, snapshot.FullPrompt, payloadPrefix)
+	encoded, err := json.Marshal(snapshot.Redacted())
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), payloadPrefix)
 
 	chunks := SplitRunes(snapshot.ScanText, DefaultInputLimit)
 	require.Len(t, chunks, 1)

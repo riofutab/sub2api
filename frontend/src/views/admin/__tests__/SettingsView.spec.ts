@@ -735,6 +735,21 @@ describe("admin SettingsView payment visible method controls", () => {
     adminSettingsFetch.mockResolvedValue(undefined);
   });
 
+  it("defaults to non-sensitive parameters for unconfigured menus and preserves explicit choices", async () => {
+    const item = { id: "docs", label: "Docs", url: "https://example.com/docs", icon_svg: "", visibility: "user", sort_order: 0 };
+    getSettings.mockResolvedValue({ ...baseSettingsResponse, custom_menu_items: [
+      item, { ...item, id: "opted-in", sort_order: 1, embedded_param_keys: ["token"] },
+    ] });
+    const wrapper = mountView();
+    await flushPromises();
+    const checked = (key: string) => wrapper.findAll<HTMLInputElement>(`[data-embed-param="${key}"]`).map(input => input.element.checked);
+    expect(checked("token")).toEqual([false, true]);
+    expect(checked("user_id")).toEqual([false, false]);
+    expect(checked("src_url")).toEqual([false, false]);
+    expect(checked("theme")).toEqual([true, false]);
+    wrapper.unmount();
+  });
+
   it("loads and saves the open button visibility for each custom menu", async () => {
     const menuItems = [
       { id: "docs", label: "Docs", url: "https://example.com/docs", icon_svg: "", visibility: "user", sort_order: 0 },

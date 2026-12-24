@@ -796,7 +796,7 @@ export default {
         visibilityUser: 'Regular Users',
         visibilityAdmin: 'Administrators',
         appendParams: 'Pass iframe parameters',
-        appendParamsHint: 'When enabled, user, token, theme, language, and source parameters are appended to the page URL. When disabled, the original URL is used.',
+        appendParamsHint: 'Only selected parameters are added to the URL. Leave token, user_id and src_url off unless you trust the destination. A token grants access to the signed-in account.',
         add: 'Add Menu Item',
         remove: 'Remove',
         moveUp: 'Move Up',

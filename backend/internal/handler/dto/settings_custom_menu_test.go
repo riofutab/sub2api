@@ -33,3 +33,16 @@ func TestParseCustomMenuItemsPreservesExplicitlyDisabledEmbedParams(t *testing.T
 		t.Fatal("expected explicit append_embed_params=false to be preserved")
 	}
 }
+
+func TestCustomMenuItemPreservesEmptyEmbedParamSelection(t *testing.T) {
+	items := ParseCustomMenuItems(`[{"id":"unset"},{"id":"empty","embedded_param_keys":[]},{"id":"selected","embedded_param_keys":["theme"]}]`)
+	data, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip := ParseCustomMenuItems(string(data))
+	if len(roundTrip) != 3 || roundTrip[0].EmbeddedParamKeys != nil || roundTrip[1].EmbeddedParamKeys == nil ||
+		len(roundTrip[1].EmbeddedParamKeys) != 0 || len(roundTrip[2].EmbeddedParamKeys) != 1 || roundTrip[2].EmbeddedParamKeys[0] != "theme" {
+		t.Fatalf("unexpected menu parameters after round trip: %s", data)
+	}
+}

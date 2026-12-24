@@ -16,7 +16,7 @@ export type EmbeddedQueryParamKey =
   | 'src_host'
   | 'src_url'
 
-export const DEFAULT_EMBEDDED_QUERY_PARAM_KEYS: EmbeddedQueryParamKey[] = [
+export const EMBEDDED_QUERY_PARAM_KEYS: EmbeddedQueryParamKey[] = [
   'user_id',
   'token',
   'theme',
@@ -24,6 +24,14 @@ export const DEFAULT_EMBEDDED_QUERY_PARAM_KEYS: EmbeddedQueryParamKey[] = [
   'ui_mode',
   'src_host',
   'src_url',
+]
+
+// Credentials and the full source URL (which can contain secrets) require opt-in.
+export const DEFAULT_EMBEDDED_QUERY_PARAM_KEYS: EmbeddedQueryParamKey[] = [
+  'theme',
+  'lang',
+  'ui_mode',
+  'src_host',
 ]
 
 export interface EmbeddedUrlOptions {

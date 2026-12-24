@@ -151,7 +151,7 @@ func TestPromptAuditMigrationSchemaAndLeakageGate(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestPromptAuditDatabasePersistsFullPromptOnEventsOnly(t *testing.T) {
+func TestPromptAuditDatabaseAndAdminJSONNeverPersistCanaryPromptOrRawErrors(t *testing.T) {
 	db := openPromptAuditIntegrationDB(t)
 	repo := NewPostgreSQLRepository(db)
 	ctx := context.Background()
@@ -164,27 +164,46 @@ func TestPromptAuditDatabasePersistsFullPromptOnEventsOnly(t *testing.T) {
 	snapshot, err := ExtractPromptSnapshot(request)
 	require.NoError(t, err)
 	require.NotContains(t, snapshot.RedactedPreview, promptCanary)
-	require.Contains(t, snapshot.FullPrompt, promptCanary)
+	// The unredacted prompt lives only in the transient scan payload.
+	require.Contains(t, snapshot.ScanText, promptCanary)
 	event, err := repo.RecordBlocking(ctx, snapshot.Redacted(), 1, integrationResult(EventCritical), true)
 	require.NoError(t, err)
-	// The event intentionally retains the full prompt for admin review; the
-	// redacted preview and transient job row still never contain it.
+	// The event keeps only redacted metadata, so neither the admin JSON nor the
+	// stored row may contain the original prompt.
 	adminJSON, err := json.Marshal(event)
 	require.NoError(t, err)
-	require.Contains(t, string(adminJSON), promptCanary)
+	require.NotContains(t, string(adminJSON), promptCanary)
 	require.NotContains(t, event.Snapshot.RedactedPreview, promptCanary)
 
-	var storedFullPrompt string
-	require.NoError(t, db.QueryRow(`SELECT full_prompt FROM prompt_audit_events WHERE id=$1`, event.ID).Scan(&storedFullPrompt))
-	require.Contains(t, storedFullPrompt, promptCanary)
+	// Preserve the old column for existing installations, leaving new rows empty.
+	var stored string
+	require.NoError(t, db.QueryRow(`SELECT full_prompt FROM prompt_audit_events WHERE id=$1`, event.ID).Scan(&stored))
+	require.Empty(t, stored)
 
 	detail, err := repo.GetEvent(ctx, event.ID)
 	require.NoError(t, err)
-	require.Contains(t, detail.Snapshot.FullPrompt, promptCanary)
+	detailJSON, err := json.Marshal(detail)
+	require.NoError(t, err)
+	require.NotContains(t, string(detailJSON), promptCanary)
+	require.NotContains(t, string(detailJSON), `"full_prompt"`)
 
 	var jobJSON string
 	require.NoError(t, db.QueryRow(`SELECT row_to_json(j)::text FROM prompt_audit_jobs j WHERE id=$1`, event.JobID).Scan(&jobJSON))
 	require.NotContains(t, jobJSON, promptCanary)
+
+	var eventJSON string
+	require.NoError(t, db.QueryRow(`SELECT row_to_json(e)::text FROM prompt_audit_events e WHERE id=$1`, event.ID).Scan(&eventJSON))
+	require.NotContains(t, eventJSON, promptCanary)
+
+	// A pre-upgrade event must not expose its stored original through the detail API.
+	_, err = db.Exec(`UPDATE prompt_audit_events SET full_prompt=$1 WHERE id=$2`, promptCanary, event.ID)
+	require.NoError(t, err)
+	legacy, err := repo.GetEvent(ctx, event.ID)
+	require.NoError(t, err)
+	legacyJSON, err := json.Marshal(legacy)
+	require.NoError(t, err)
+	require.NotContains(t, string(legacyJSON), promptCanary)
+	require.NotContains(t, string(legacyJSON), `"full_prompt"`)
 
 	failedJob, err := repo.CreateStagingWithCapacity(ctx, integrationSnapshot("error"), 1, 3, 10)
 	require.NoError(t, err)
