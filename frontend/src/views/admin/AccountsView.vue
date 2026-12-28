@@ -1482,6 +1482,7 @@ const isAnyModalOpen = computed(() => {
 })
 
 const enterAutoRefreshSilentWindow = () => {
+  autoRefreshETag.value = null
   autoRefreshSilentUntil.value = Date.now() + AUTO_REFRESH_SILENT_WINDOW_MS
   autoRefreshCountdown.value = autoRefreshIntervalSeconds.value
 }
@@ -1544,7 +1545,10 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
   }
 }
 
-const refreshAccountsIncrementally = async () => {
+const FOREGROUND_SYNC_MIN_INTERVAL_MS = 3000
+let lastForegroundSyncAt = 0
+
+const refreshAccountsIncrementally = async (options?: { skipTodayStatsWhenNotModified?: boolean }) => {
   if (autoRefreshFetching.value) return
   syncAccountListDerivedParams()
   autoRefreshFetching.value = true
@@ -1569,7 +1573,8 @@ const refreshAccountsIncrementally = async () => {
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
-    if (!result.notModified && result.data) {
+    const changed = !result.notModified && Boolean(result.data)
+    if (changed && result.data) {
       pagination.total = result.data.total || 0
       pagination.pages = result.data.pages || 0
       mergeAccountsIncrementally(result.data.items || [])
@@ -1577,11 +1582,44 @@ const refreshAccountsIncrementally = async () => {
     }
     upstreamBillingNow.value = Date.now()
 
-    await refreshTodayStatsBatch()
+    if (changed || !options?.skipTodayStatsWhenNotModified) {
+      await refreshTodayStatsBatch()
+    }
   } catch (error) {
     console.error('Auto refresh failed:', error)
   } finally {
     autoRefreshFetching.value = false
+  }
+}
+
+const syncAccountsOnForeground = () => {
+  if (typeof document !== 'undefined' && document.hidden) return
+  if (loading.value || autoRefreshFetching.value) return
+  if (isAnyModalOpen.value) return
+  if (menu.show || showAccountToolsDropdown.value || showAutoRefreshDropdown.value) return
+  if (togglingSchedulable.value !== null) return
+  const now = Date.now()
+  if (now - lastForegroundSyncAt < FOREGROUND_SYNC_MIN_INTERVAL_MS) return
+  lastForegroundSyncAt = now
+  if (autoRefreshEnabled.value) {
+    autoRefreshCountdown.value = autoRefreshIntervalSeconds.value
+  }
+  void refreshAccountsIncrementally({ skipTodayStatsWhenNotModified: true })
+}
+
+const handleVisibilityChange = () => {
+  if (document.visibilityState === 'visible') {
+    syncAccountsOnForeground()
+  }
+}
+
+const handleWindowFocus = () => {
+  syncAccountsOnForeground()
+}
+
+const handlePageShow = (event: PageTransitionEvent) => {
+  if (event.persisted) {
+    syncAccountsOnForeground()
   }
 }
 
@@ -2130,6 +2168,7 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
     }
     if (successIds.length > 0) {
       updateSchedulableInList(successIds, schedulable)
+      enterAutoRefreshSilentWindow()
     }
     if (successCount > 0 && failedCount === 0) {
       const message = schedulable
@@ -2693,6 +2732,9 @@ onMounted(async () => {
   }
   window.addEventListener('scroll', handleScroll, true)
   window.addEventListener('resize', handleViewportResize)
+  window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('pageshow', handlePageShow)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   document.addEventListener('click', handleClickOutside)
 
   if (autoRefreshEnabled.value) {
@@ -2713,6 +2755,9 @@ onUnmounted(() => {
   pendingForcedUsageBatchIds.clear()
   window.removeEventListener('scroll', handleScroll, true)
   window.removeEventListener('resize', handleViewportResize)
+  window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('pageshow', handlePageShow)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   document.removeEventListener('click', handleClickOutside)
   if (desktopViewportMediaQuery && desktopViewportListener) {
     if (typeof desktopViewportMediaQuery.removeEventListener === 'function') {
