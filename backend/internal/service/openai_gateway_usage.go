@@ -999,7 +999,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 		input.ReasoningEffort = reasoningEffort
 		input.Resolver = s.resolver
 		input.Resolved = s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: input.GroupID, Group: input.Group})
-		if imageCount == 0 && input.Resolved.Mode == BillingModeImage {
+		if imageCount == 0 && tokens.ImageOutputTokens == 0 && input.Resolved.Mode == BillingModeImage {
 			return &CostBreakdown{BillingMode: string(BillingModeImage)}, nil
 		}
 	}

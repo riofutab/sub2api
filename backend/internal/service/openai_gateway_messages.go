@@ -593,7 +593,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai messages buffered", requestID)
+	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, imageCounter, err := s.readOpenAICompatBufferedTerminalWithImages(resp, c, account, "openai messages buffered", requestID)
 	if err != nil {
 		var readErr *openAICompatBufferedReadError
 		if errors.As(err, &readErr) && readErr != nil {
@@ -699,6 +699,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}
+	applyOpenAIImageOutputsToResult(result, imageCounter)
 	// Grok /v1/messages uses Responses upstream; count native search for surcharge.
 	if account != nil && account.IsGrok() && finalResponse != nil {
 		if body, err := json.Marshal(finalResponse); err == nil {
@@ -839,19 +840,20 @@ func (s *OpenAIGatewayService) sanitizeOpenAICompatClientErrorMessage(c *gin.Con
 	return clientMsg
 }
 
-func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
+func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
 	resp *http.Response,
 	c *gin.Context,
 	account *Account,
 	logPrefix string,
 	requestID string,
-) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, error) {
+) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, *openAIImageOutputCounter, error) {
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
+	imageCounter := newOpenAIImageOutputCounter()
 	var usage OpenAIUsage
 	if resp == nil || resp.Body == nil {
-		return nil, usage, acc, openAICompatPriorModelAudit{}, "", nil, errors.New("upstream response body is nil")
+		return nil, usage, acc, openAICompatPriorModelAudit{}, "", nil, imageCounter, errors.New("upstream response body is nil")
 	}
 	prior := newOpenAICompatPriorModelAudit(account)
 	recordPrior := func(event *apicompat.ResponsesStreamEvent) {
@@ -947,6 +949,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				if frame, ok := parser.Finish(); ok {
 					payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
 					payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
+					imageCounter.AddSSEData([]byte(payload))
 					outputSlots.Observe([]byte(payload))
 					var event apicompat.ResponsesStreamEvent
 					if err := json.Unmarshal([]byte(payload), &event); err == nil {
@@ -964,16 +967,16 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 								usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
 							}
 							outputSlots.fillTerminalOutput(event.Type, response)
-							return response, usage, acc, prior, event.Type, []byte(payload), nil
+							return response, usage, acc, prior, event.Type, []byte(payload), imageCounter, nil
 						}
 					}
 				}
-				return nil, usage, acc, prior, "", nil, nil
+				return nil, usage, acc, prior, "", nil, imageCounter, nil
 			}
 			resetTimeout()
 			if ev.err != nil {
 				if errors.Is(ev.err, errOpenAISSEPanic) {
-					return nil, usage, acc, prior, "", nil, errOpenAISSEPanic
+					return nil, usage, acc, prior, "", nil, imageCounter, errOpenAISSEPanic
 				}
 				if !errors.Is(ev.err, context.Canceled) && !errors.Is(ev.err, context.DeadlineExceeded) {
 					logger.L().Warn(logPrefix+": read error",
@@ -981,11 +984,11 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 						zap.String("request_id", requestID),
 					)
 				}
-				return nil, usage, acc, prior, "", nil, &openAICompatBufferedReadError{cause: ev.err}
+				return nil, usage, acc, prior, "", nil, imageCounter, &openAICompatBufferedReadError{cause: ev.err}
 			}
 
 			if isOpenAICompatDoneSentinelLine(ev.line) {
-				return nil, usage, acc, prior, "", nil, nil
+				return nil, usage, acc, prior, "", nil, imageCounter, nil
 			}
 			frame, ok := parser.AddLine(ev.line)
 			if !ok {
@@ -993,6 +996,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			}
 			payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
 			payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
+			imageCounter.AddSSEData([]byte(payload))
 			outputSlots.Observe([]byte(payload))
 
 			var event apicompat.ResponsesStreamEvent
@@ -1019,7 +1023,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
 				}
 				outputSlots.fillTerminalOutput(event.Type, response)
-				return response, usage, acc, prior, event.Type, []byte(payload), nil
+				return response, usage, acc, prior, event.Type, []byte(payload), imageCounter, nil
 			}
 
 		case <-timeoutCh:
@@ -1028,7 +1032,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				zap.String("request_id", requestID),
 				zap.Duration("interval", streamInterval),
 			)
-			return nil, usage, acc, prior, "", nil, fmt.Errorf("stream data interval timeout")
+			return nil, usage, acc, prior, "", nil, imageCounter, fmt.Errorf("stream data interval timeout")
 		}
 	}
 }
@@ -1085,6 +1089,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
+	imageCounter := newOpenAIImageOutputCounter()
 
 	// resultWithUsage builds the final result snapshot.
 	resultWithUsage := func() *OpenAIForwardResult {
@@ -1107,6 +1112,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		if searchCount > 0 {
 			out.SearchCount = searchCount
 		}
+		applyOpenAIImageOutputsToResult(out, imageCounter)
 		return out
 	}
 
@@ -1160,6 +1166,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			return false
 		}
 		observer.ObserveOpenAI([]byte(payload), event.Type)
+		imageCounter.AddSSEData([]byte(payload))
 		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
 		eventType := strings.TrimSpace(event.Type)

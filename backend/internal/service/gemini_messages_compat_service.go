@@ -3234,7 +3234,18 @@ type geminiUsageCounters struct {
 	prompt, candidates, cached, thoughts, images int
 }
 
+func (c *geminiUsageCounters) observeEnvelope(payload []byte) *ClaudeUsage {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return nil
+	}
+	inner, _ := unwrapGeminiResponse(payload)
+	return c.observe(inner)
+}
+
 func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
+	if len(data) == 0 || !gjson.ValidBytes(data) {
+		return nil
+	}
 	usage := gjson.GetBytes(data, "usageMetadata")
 	if usage.Type == gjson.Null {
 		usage = gjson.GetBytes(data, "usage_metadata")
@@ -4269,6 +4280,17 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 			if !vertexSchemaFormats[typeName][format] {
 				dropped["format"] = format
 				delete(cleaned, "format")
+			}
+		}
+		// Gemini 要求 type=ARRAY 的 schema 必须带 items。prefixItems 被清理后，
+		// 或 items 是数组形式/空对象时，补一个兜底的 items schema，否则上游报
+		// `items: missing field`。数组形式的 items 同时记进 description。
+		if cleaned["type"] == "ARRAY" {
+			if items, ok := cleaned["items"].(map[string]any); !ok || len(items) == 0 {
+				if tuple, isTuple := v["items"].([]any); isTuple {
+					dropped["items"] = tuple
+				}
+				cleaned["items"] = map[string]any{"type": "STRING"}
 			}
 		}
 		appendDroppedSchemaConstraints(cleaned, dropped)

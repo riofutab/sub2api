@@ -167,7 +167,10 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 		})
 	}
 
-	if len(outputs) == 0 {
+	stopReason := strings.TrimSpace(AnthropicStopReasonString(resp.StopReason))
+	if len(outputs) == 0 && stopReason == "refusal" {
+		outputs = []ResponsesOutput{}
+	} else if len(outputs) == 0 {
 		outputs = append(outputs, ResponsesOutput{
 			Type:    "message",
 			ID:      generateItemID(),
@@ -179,7 +182,7 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 	out.Output = outputs
 
 	// Map stop_reason → status
-	applyAnthropicStopReason(out, AnthropicStopReasonString(resp.StopReason))
+	applyAnthropicStopReason(out, stopReason)
 
 	// Usage
 	// Anthropic's input_tokens excludes cache_read/cache_creation, while OpenAI
@@ -220,7 +223,10 @@ func responsesReasoningTokensDetails(thinkingTokens, outputTokens int) *Response
 
 // applyAnthropicStopReason handles both buffered and streamed terminal responses.
 func applyAnthropicStopReason(out *ResponsesResponse, stopReason string) {
-	switch stopReason {
+	switch strings.TrimSpace(stopReason) {
+	case "refusal":
+		out.Status = "incomplete"
+		out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "content_filter"}
 	case "max_tokens", "model_context_window_exceeded":
 		// Responses uses the same length limit reason for truncated output.
 		out.Status = "incomplete"
