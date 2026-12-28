@@ -643,7 +643,7 @@ const exportToExcel = async () => {
     if(!c.signal.aborted) {
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
-      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), usageExportName(exportParams, 'xlsx'))
+      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'buffer', compression: true })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), usageExportName(exportParams, 'xlsx'))
       appStore.showSuccess(t('usage.exportSuccess'))
     }
   } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
@@ -916,7 +916,7 @@ onMounted(() => {
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
+onUnmounted(() => { errReqSeq++; abortController?.abort(); exportAbortController?.abort(); document.removeEventListener('click', handleColumnClickOutside) })
 
 // Discard the old window before requests start, even for inactive tabs and model sources.
 watch(rangeKey, () => {

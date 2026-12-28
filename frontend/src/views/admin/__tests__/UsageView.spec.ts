@@ -832,7 +832,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
     vi.useRealTimers()
   })
 
-  it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
+  const mountErrorsView = async () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
@@ -845,7 +845,22 @@ describe('admin UsageView errors tab filter forwarding', () => {
     })
     vi.advanceTimersByTime(120)
     await flushPromises()
+    return wrapper
+  }
 
+  const deferErrorList = () => {
+    type Page = { items: { id: number }[]; total: number }
+    let resolve!: (page: Page) => void
+    let reject!: (error: Error) => void
+    listErrorLogs.mockReturnValueOnce(new Promise<Page>((res, rej) => {
+      resolve = res
+      reject = rej
+    }))
+    return { resolve, reject }
+  }
+
+  it('forwards model/account_id/group_id to listErrorLogs on the errors tab', async () => {
+    const wrapper = await mountErrorsView()
     // 模拟用户在过滤器里选择了模型/账户/分组
     const vm = wrapper.vm as any
     vm.filters.model = 'gpt-5.3-codex'
@@ -864,6 +879,77 @@ describe('admin UsageView errors tab filter forwarding', () => {
       account_id: 7,
       group_id: 3,
     }))
+    wrapper.unmount()
+  })
+
+  it('keeps the latest error rows and total when requests finish in reverse order', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    listErrorLogs.mockResolvedValueOnce({ items: [{ id: 22 }], total: 22 })
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    const vm = wrapper.vm as any
+    vm.filters.user_id = 2
+    vm.applyFilters()
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2 }))
+
+    first.resolve({ items: [{ id: 11 }], total: 11 })
+    await flushPromises()
+    expect(vm.errRows).toEqual([{ id: 22 }])
+    expect(vm.errTotal).toBe(22)
+    wrapper.unmount()
+  })
+
+  it('ignores a stale failure while the next error page is loading', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    const second = deferErrorList()
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    const vm = wrapper.vm as any
+    vm.onErrPage(2)
+    first.reject(new Error('stale'))
+    await flushPromises()
+    expect(vm.appStore.showError).not.toHaveBeenCalled()
+    expect(vm.errLoading).toBe(true)
+
+    second.resolve({ items: [{ id: 21 }], total: 21 })
+    await flushPromises()
+    expect(vm.errLoading).toBe(false)
+    expect(vm.errRows).toEqual([{ id: 21 }])
+    wrapper.unmount()
+  })
+
+  it('discards pending results when filters change on another tab', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
+    await tabs[1].trigger('click')
+    await tabs[0].trigger('click')
+    const vm = wrapper.vm as any
+    vm.filters.user_id = 2
+    vm.applyFilters()
+    first.resolve({ items: [{ id: 11 }], total: 11 })
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenCalledTimes(1)
+    expect(vm.errRows).toEqual([])
+    expect(vm.errTotal).toBe(0)
+
+    await tabs[1].trigger('click')
+    await flushPromises()
+    expect(listErrorLogs).toHaveBeenCalledTimes(2)
+    expect(listErrorLogs).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 2 }))
+    wrapper.unmount()
+  })
+
+  it('does not notify after the view is unmounted', async () => {
+    const wrapper = await mountErrorsView()
+    const first = deferErrorList()
+    await wrapper.findAll('[data-testid="usage-detail-tab"]')[1].trigger('click')
+    const { showError } = (wrapper.vm as any).appStore
+    wrapper.unmount()
+    first.reject(new Error('unmounted'))
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
   })
 })
 
@@ -933,6 +1019,7 @@ describe('admin UsageView Excel export', () => {
 			reader.onerror = () => reject(reader.error)
 			reader.readAsArrayBuffer(saveAs.mock.calls[0][0])
 		})
+		expect(Array.from(new Uint8Array(data).slice(8, 10))).toEqual([8, 0])
 		const workbook = XLSX.read(data, { type: 'array' })
 		return XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets.Usage, { header: 1, raw: true })
 	}
