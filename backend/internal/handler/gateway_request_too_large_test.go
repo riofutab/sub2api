@@ -47,7 +47,8 @@ func TestGatewayFailoverExhausted_RequestTooLarge(t *testing.T) {
 				const wantBody = `{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the upstream size limit"}}`
 				if streamStarted {
 					require.Equal(t, http.StatusOK, rec.Code)
-					errorEvent := strings.TrimPrefix(rec.Body.String(), "event: ping\ndata: {}\n\ndata: ")
+					errorEvent, ok := strings.CutPrefix(rec.Body.String(), "event: ping\ndata: {}\n\nevent: error\ndata: ")
+					require.True(t, ok, "expected a named error event after the queue ping")
 					require.JSONEq(t, wantBody, strings.TrimSpace(errorEvent))
 					streamErr, ok := service.GetOpsStreamError(c)
 					require.True(t, ok)
