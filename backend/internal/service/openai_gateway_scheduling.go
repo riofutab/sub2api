@@ -948,7 +948,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 
 	// 3. 按优先级 + LRU 选择最佳账号
 	// Select by priority + LRU
-	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, preferLowUpstreamRate)
+	selected, compactBlocked, filterStats := s.selectBestAccount(ctx, groupID, platform, accounts, requestedModel, excludedIDs, requireCompact, requiredCapability, requiredImageCapability, preferLowUpstreamRate, requiredTransport)
 
 	if selected == nil {
 		return nil, false, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
@@ -1082,6 +1082,11 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil, false
 	}
+	if !account.SupportsOpenAIImageCapability(requiredImageCapability) ||
+		!s.isOpenAIAccountTransportCompatible(account, requiredTransport) {
+		// 不提前清绑：池中无兼容账号（如纯 HTTP 分组收到 WS 探活）时保持原绑定，选到兼容账号时由后续选号正常改绑。
+		return nil, false
+	}
 
 	// 刷新会话 TTL 并返回账号
 	// Refresh session TTL and return account
@@ -1145,7 +1150,7 @@ func (s *OpenAIGatewayService) preferRoutedAccounts(ctx context.Context, request
 	return routed
 }
 
-func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *int64, platform string, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, preferLowUpstreamRate bool) (*Account, bool, openAISelectionFilterStats) {
+func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *int64, platform string, accounts []Account, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability OpenAIEndpointCapability, requiredImageCapability OpenAIImagesCapability, preferLowUpstreamRate bool, requiredTransport OpenAIUpstreamTransport) (*Account, bool, openAISelectionFilterStats) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	accounts = s.preferRoutedAccounts(ctx, requestedModel, accounts)
 	compactBlocked := false
@@ -1169,9 +1174,25 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 			filterStats.exclude("ineligible")
 			continue
 		}
+		if !fresh.SupportsOpenAIImageCapability(requiredImageCapability) {
+			filterStats.exclude("capability_mismatch")
+			continue
+		}
+		if !s.isOpenAIAccountTransportCompatible(fresh, requiredTransport) {
+			filterStats.exclude("transport_incompatible")
+			continue
+		}
 		fresh = s.recheckSelectedOpenAIAccountFromDBBeforeProfit(ctx, fresh, groupID, platform, requestedModel, false, requiredCapability)
 		if fresh == nil {
 			filterStats.exclude("ineligible")
+			continue
+		}
+		if !fresh.SupportsOpenAIImageCapability(requiredImageCapability) {
+			filterStats.exclude("capability_mismatch")
+			continue
+		}
+		if !s.isOpenAIAccountTransportCompatible(fresh, requiredTransport) {
+			filterStats.exclude("transport_incompatible")
 			continue
 		}
 		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
@@ -1375,6 +1396,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 							_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 						} else if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
 							_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
+						} else if !account.SupportsOpenAIImageCapability(requiredImageCapability) ||
+							!s.isOpenAIAccountTransportCompatible(account, requiredTransport) {
+							// 不提前清绑：池中无兼容账号（如纯 HTTP 分组收到 WS 探活）时保持原绑定，选到兼容账号时由 Layer 2 正常改绑。
 						} else {
 							result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 							if err == nil && result != nil && result.Acquired {
@@ -1448,6 +1472,14 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		}
 		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, acc, requestedModel, requireCompact) {
 			filterStats.exclude("channel_upstream_restricted")
+			continue
+		}
+		if !acc.SupportsOpenAIImageCapability(requiredImageCapability) {
+			filterStats.exclude("capability_mismatch")
+			continue
+		}
+		if !s.isOpenAIAccountTransportCompatible(acc, requiredTransport) {
+			filterStats.exclude("transport_incompatible")
 			continue
 		}
 		baseCandidateCount++
@@ -1546,6 +1578,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
 				continue
 			}
+			if !fresh.SupportsOpenAIImageCapability(requiredImageCapability) ||
+				!s.isOpenAIAccountTransportCompatible(fresh, requiredTransport) {
+				continue
+			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
 			if err == nil && result != nil && result.Acquired {
 				selection, selectErr := s.newAcquiredSelectionResult(ctx, groupID, fresh, result.ReleaseFunc)
@@ -1583,6 +1619,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				continue
 			}
 			if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
+				continue
+			}
+			if !fresh.SupportsOpenAIImageCapability(requiredImageCapability) ||
+				!s.isOpenAIAccountTransportCompatible(fresh, requiredTransport) {
 				continue
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency)
@@ -1633,6 +1673,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			continue
 		}
 		if needsUpstreamCheck && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, fresh, requestedModel, requireCompact) {
+			continue
+		}
+		if !fresh.SupportsOpenAIImageCapability(requiredImageCapability) ||
+			!s.isOpenAIAccountTransportCompatible(fresh, requiredTransport) {
 			continue
 		}
 		selection, selectErr := s.newSelectionResult(ctx, groupID, fresh, false, nil, &AccountWaitPlan{

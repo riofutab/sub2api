@@ -80,13 +80,11 @@ func ResponsesToAnthropicRequestWithPassback(req *ResponsesRequest, passback boo
 	// The 5.5/5.6 models and Fable/Mythos 5.2 reject manual thinking; all but
 	// Haiku 5.5 also reject forced tool use. Sonnet 5.5 additionally supports
 	// between_tools and Haiku 5.5 supports disabled thinking to skip up-front
-	// thinking. Haiku 5.5 and Fable/Mythos 5.2 only accept top_p=0.99.
+	// thinking. Haiku 5.5, the 5.6 models and Fable/Mythos 5.2 only
+	// accept top_p=0.99.
 	// Resolve the upstream model before conversion: client aliases need not
 	// identify a Claude model.
 	if isAdaptiveModel {
-		if claude.Claude56ModelID(req.Model) != "" && (req.Temperature != nil || req.TopP != nil) {
-			return nil, fmt.Errorf("%s does not support temperature or top_p; omit both", req.Model)
-		}
 		var choice struct {
 			Type string `json:"type"`
 		}
@@ -102,7 +100,8 @@ func ResponsesToAnthropicRequestWithPassback(req *ResponsesRequest, passback boo
 		if isSonnet55 || isFableOrMythos52 {
 			effort = "high"
 		}
-		if isSonnet55 || isHaiku55 || isFableOrMythos52 {
+		is56 := claude.Claude56ModelID(req.Model) != ""
+		if isSonnet55 || isHaiku55 || isFableOrMythos52 || is56 {
 			if req.Temperature != nil && *req.Temperature != 1 {
 				return nil, fmt.Errorf("%s does not support non-default temperature", req.Model)
 			}
@@ -110,7 +109,7 @@ func ResponsesToAnthropicRequestWithPassback(req *ResponsesRequest, passback boo
 				return nil, fmt.Errorf("%s does not support non-default top_p", req.Model)
 			}
 		}
-		if (isHaiku55 || isFableOrMythos52) && req.TopP != nil {
+		if (isHaiku55 || isFableOrMythos52 || is56) && req.TopP != nil {
 			if req.Temperature != nil {
 				return nil, fmt.Errorf("%s does not allow temperature and top_p together; omit both", req.Model)
 			}

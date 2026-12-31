@@ -66,6 +66,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			passthroughModel = mappedModel
 			logger.LegacyPrintf("service.gateway", "CountTokens passthrough model mapping: %s -> %s (account: %s)", reqModel, mappedModel, account.Name)
 		}
+		passthroughBody = filterToolUseSignatures(passthroughBody, passthroughModel)
 		return s.forwardCountTokensAnthropicAPIKeyPassthrough(ctx, c, account, passthroughBody, passthroughModel)
 	}
 
@@ -98,6 +99,10 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		reqModel = mappedModel
 		parsed.Model = mappedModel
 		logger.LegacyPrintf("service.gateway", "CountTokens model mapping applied: %s -> %s (account: %s, source=%s)", originalReqModel, mappedModel, account.Name, mappingSource)
+	}
+
+	if err := replaceBody(filterToolUseSignatures(body, reqModel)); err != nil {
+		return err
 	}
 
 	if shouldMimicClaudeCode {

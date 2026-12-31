@@ -796,10 +796,23 @@ func validateClaude55Request(body []byte, model string) error {
 	}
 	model56 := claude.Claude56ModelID(model)
 	if model56 != "" {
-		for _, field := range []string{"temperature", "top_p", "top_k", "thinking.budget_tokens"} {
+		for _, field := range []string{"top_k", "thinking.budget_tokens"} {
 			if value := gjson.GetBytes(body, field); value.Exists() && value.Type != gjson.Null {
 				return fmt.Errorf("%s does not support %s; omit it", model56, field)
 			}
+		}
+		// API version 2023-06-01 still accepts the default temperature or top_p.
+		temperature, topP := gjson.GetBytes(body, "temperature"), gjson.GetBytes(body, "top_p")
+		hasTemperature := temperature.Exists() && temperature.Type != gjson.Null
+		hasTopP := topP.Exists() && topP.Type != gjson.Null
+		if hasTemperature && (temperature.Type != gjson.Number || temperature.Float() != 1) {
+			return fmt.Errorf("%s does not support non-default temperature", model56)
+		}
+		if hasTopP && (topP.Type != gjson.Number || topP.Float() != 0.99) {
+			return fmt.Errorf("%s does not support non-default top_p", model56)
+		}
+		if hasTemperature && hasTopP {
+			return fmt.Errorf("%s does not allow temperature and top_p together; omit both", model56)
 		}
 	}
 	isSonnet55 := claude.IsSonnet55(model)
@@ -933,6 +946,41 @@ func filterThinkingBlocks(body []byte, mappedModel string, preserveRedacted bool
 		alwaysThinking:   isClaude55SignedThinkingModel(mappedModel),
 		preserveRedacted: preserveRedacted,
 	})
+}
+
+// filterToolUseSignatures applies stripToolUseSignatures to requests for a Claude model.
+func filterToolUseSignatures(body []byte, mappedModel string) []byte {
+	if !ShouldPreFilterThinkingBlocks(mappedModel) && !isClaudeAnthropicModel(mappedModel) {
+		return body
+	}
+	return stripToolUseSignatures(body)
+}
+
+// stripToolUseSignatures drops the signature key from tool_use blocks. Antigravity and Vertex Gemini
+// replies carry a functionCall's thoughtSignature there, and Anthropic rejects the key with 400.
+func stripToolUseSignatures(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"signature"`)) && !JSONMayEscapePlainASCII(body) {
+		return body
+	}
+	var edits []jsonSpanEdit
+	parseRawJSONView(body).Get("messages").ForEach(func(_, message gjson.Result) bool {
+		message.Get("content").ForEach(func(_, block gjson.Result) bool {
+			if block.Get("type").String() != "tool_use" || !block.Get("signature").Exists() {
+				return true
+			}
+			if cleaned, err := sjson.Delete(block.Raw, "signature"); err == nil {
+				if edit, ok := newJSONSpanEdit(block, cleaned); ok {
+					edits = append(edits, edit)
+				}
+			}
+			return true
+		})
+		return true
+	})
+	if out, ok := applyJSONSpanEdits(body, edits); ok {
+		return out
+	}
+	return body
 }
 
 // FilterThinkingBlocksForRetry strips thinking-related constructs for retry scenarios.

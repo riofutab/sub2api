@@ -249,6 +249,12 @@ func anthropicSSELineIsHeartbeat(line string) bool {
 	return gjson.Get(payload, "type").String() == "ping"
 }
 
+// anthropicStreamDataIsPing reports whether an Anthropic SSE data payload is a
+// ping event, which only keeps the connection alive and carries no output.
+func anthropicStreamDataIsPing(data string) bool {
+	return gjson.Get(data, "type").String() == "ping"
+}
+
 // Preserve nil (use defaults) versus a non-nil empty catalog (no models).
 func cloneStringSlice(src []string) []string {
 	if src == nil {

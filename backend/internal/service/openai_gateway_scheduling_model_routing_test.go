@@ -65,7 +65,7 @@ func TestOpenAISelectBestAccount_HonorsModelRouting(t *testing.T) {
 	svc, ctx, groupID := openAIModelRoutingTestService(t, map[string][]int64{"gpt-x": {2}})
 	accounts, err := svc.listSchedulableAccounts(ctx, &groupID, PlatformOpenAI)
 	require.NoError(t, err)
-	acc, _, _ := svc.selectBestAccount(ctx, &groupID, PlatformOpenAI, accounts, "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, false)
+	acc, _, _ := svc.selectBestAccount(ctx, &groupID, PlatformOpenAI, accounts, "gpt-x", nil, false, OpenAIEndpointCapabilityChatCompletions, "", false, OpenAIUpstreamTransportAny)
 	require.NotNil(t, acc)
 	require.Equal(t, int64(2), acc.ID)
 }

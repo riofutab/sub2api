@@ -250,6 +250,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		logger.LegacyPrintf("service.gateway", "Model mapping applied: %s -> %s (account: %s, source=%s)", originalModel, mappedModel, account.Name, mappingSource)
 	}
 
+	if account.IsOAuth() && isClaudeCode && bytes.Contains(body, []byte(claudeCodeBackgroundStatePromptPrefix)) {
+		if err := replaceBody(ensureBackgroundStateBillingBlock(body, clientUserAgent)); err != nil {
+			return nil, err
+		}
+	}
+
 	if shouldMimicClaudeCode {
 		// 与 Parrot 对齐：OAuth 账号无条件重写 system（即使客户端已发了 Claude Code
 		// 风格的 system prompt）。原因：第三方工具（opencode 等）会发 "You are Claude
@@ -382,6 +388,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	preserveRedacted := isClaudeCode && account.IsAnthropic() && account.Type == AccountTypeOAuth
 	if err := replaceBody(filterThinkingBlocks(body, reqModel, preserveRedacted)); err != nil {
 		return nil, err
+	}
+	if account.Platform != PlatformAntigravity {
+		if err := replaceBody(filterToolUseSignatures(body, reqModel)); err != nil {
+			return nil, err
+		}
 	}
 	// Chinese LLM thinking.type 协议差异补正（如 MiniMax 只接受 adaptive；Anthropic-SDK
 	// 客户端默认发 enabled）。仅对 passback-required 上游生效（claude-* 不会进来）。
