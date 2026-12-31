@@ -98,7 +98,7 @@ export const useAuthStore = defineStore('auth', () => {
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
   // Profile reads from the timer, dashboard and payments can finish out of order.
   // Token rotation keeps the session, while login, restoration and logout replace it.
-  let sessionVersion = 0
+  const sessionVersion = ref(0)
   let profileRequest = 0
   let appliedProfileRequest = 0
 
@@ -131,7 +131,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     if (savedToken && savedUser) {
       try {
-        sessionVersion++
+        sessionVersion.value++
         token.value = savedToken
         user.value = JSON.parse(savedUser)
         refreshTokenValue.value = savedRefreshToken
@@ -314,7 +314,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
-    sessionVersion++
+    sessionVersion.value++
     // Store token and user
     token.value = response.access_token
 
@@ -373,7 +373,7 @@ export const useAuthStore = defineStore('auth', () => {
    * @param newToken - 后端签发的 JWT access token
    */
   async function setToken(newToken: string): Promise<User> {
-    const session = ++sessionVersion
+    const session = ++sessionVersion.value
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
@@ -397,7 +397,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       const userData = await refreshUser()
-      if (session !== sessionVersion) throw sessionChangedError()
+      if (session !== sessionVersion.value) throw sessionChangedError()
       startAutoRefresh()
 
       // Start proactive token refresh if we have refresh token and expiry info
@@ -409,7 +409,7 @@ export const useAuthStore = defineStore('auth', () => {
       clearPendingAuthSession()
       return userData
     } catch (error) {
-      if (session === sessionVersion && !sessionChanged(error)) {
+      if (session === sessionVersion.value && !sessionChanged(error)) {
         clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
@@ -459,14 +459,14 @@ export const useAuthStore = defineStore('auth', () => {
       throw new Error('Not authenticated')
     }
 
-    const session = sessionVersion
+    const session = sessionVersion.value
     const request = ++profileRequest
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const savedUserID = getStoredUserID()
     // The interceptor handles 401s before this store sees them. Let a rotation
     // for the same user proceed, but never refresh or clear a replacement login.
     const isCurrentSession = () => {
-      if (session !== sessionVersion || request !== profileRequest) return false
+      if (session !== sessionVersion.value || request !== profileRequest) return false
       const currentToken = localStorage.getItem(AUTH_TOKEN_KEY)
       return savedToken === currentToken ||
         (!!currentToken && savedUserID !== null && savedUserID === getStoredUserID())
@@ -475,7 +475,7 @@ export const useAuthStore = defineStore('auth', () => {
       const response = await authAPI.getCurrentUser(isCurrentSession)
       const currentToken = localStorage.getItem(AUTH_TOKEN_KEY)
       if (
-        session !== sessionVersion ||
+        session !== sessionVersion.value ||
         (savedToken !== currentToken && (!currentToken || getStoredUserID() !== response.data.id))
       ) {
         throw sessionChangedError()
@@ -497,7 +497,7 @@ export const useAuthStore = defineStore('auth', () => {
       // The HTTP interceptor reports a replaced session using a 401 as well.
       if (
         (error as { status?: number } | null)?.status === 401 &&
-        session === sessionVersion &&
+        session === sessionVersion.value &&
         request === profileRequest &&
         !sessionChanged(error)
       ) {
@@ -512,7 +512,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
-    sessionVersion++
+    sessionVersion.value++
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh
@@ -547,6 +547,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     // Computed
     isAuthenticated,
+    sessionVersion: computed(() => sessionVersion.value),
     isAdmin,
     isSimpleMode,
     hasPendingAuthSession,

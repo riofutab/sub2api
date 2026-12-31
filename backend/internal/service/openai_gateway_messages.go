@@ -595,11 +595,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 
 	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, imageCounter, err := s.readOpenAICompatBufferedTerminalWithImages(resp, c, account, "openai messages buffered", requestID)
 	if err != nil {
-		var readErr *openAICompatBufferedReadError
-		if errors.As(err, &readErr) && readErr != nil {
-			return nil, readErr.cause
-		}
-		return nil, err
+		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err, upstreamModel)
 	}
 
 	if finalResponse == nil {
@@ -720,7 +716,7 @@ func isOpenAICompatResponsesTerminalEvent(eventType string) bool {
 	}
 }
 
-func (s *OpenAIGatewayService) recordOpenAIMessagesStreamUpstreamError(c *gin.Context, account *Account, upstreamRequestID, kind, message string) {
+func (s *OpenAIGatewayService) RecordOpenAIMessagesStreamUpstreamError(c *gin.Context, account *Account, upstreamRequestID, kind, message string) {
 	if c == nil {
 		return
 	}
@@ -1325,7 +1321,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			return
 		}
 		if readErr != nil {
-			s.recordOpenAIMessagesStreamUpstreamError(c, account, requestID, "stream_read_error", "OpenAI messages stream read error")
+			s.RecordOpenAIMessagesStreamUpstreamError(c, account, requestID, "stream_read_error", "OpenAI messages stream read error")
 		}
 		writeAnthropicError(c, http.StatusBadGateway, "api_error", "Upstream stream interrupted")
 	}
@@ -1340,6 +1336,14 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			)
 		}
 	}
+	finishReadErr := func(err error) (*OpenAIForwardResult, error) {
+		handleScanErr(err)
+		if !clientOutputStarted && !clientDisconnected && isOpenAIUpstreamStreamReadFailure(err, c.Request.Context()) {
+			return nil, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, err, upstreamModel)
+		}
+		releaseHeld()
+		return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
+	}
 	missingTerminalErr := func() (*OpenAIForwardResult, error) {
 		if !clientOutputStarted && c.Request.Context().Err() != nil {
 			clientDisconnected = true
@@ -1352,7 +1356,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		if !clientOutputStarted {
 			return result, s.newOpenAIStreamFailoverError(c, account, false, requestID, nil, message)
 		}
-		s.recordOpenAIMessagesStreamUpstreamError(c, account, requestID, "stream_missing_terminal", message)
+		s.RecordOpenAIMessagesStreamUpstreamError(c, account, requestID, "stream_missing_terminal", message)
 		writeInterruptionError(nil)
 		return result, fmt.Errorf("stream usage incomplete: missing terminal event")
 	}
@@ -1384,9 +1388,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			handleScanErr(err)
-			releaseHeld()
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
+			return finishReadErr(err)
 		}
 		if frame, ok := parser.Finish(); ok {
 			if strings.TrimSpace(frame.Data) == "[DONE]" {
@@ -1477,9 +1479,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					releaseHeld()
 					return resultWithUsage(), errOpenAISSEPanic
 				}
-				handleScanErr(ev.err)
-				releaseHeld()
-				return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", ev.err)
+				return finishReadErr(ev.err)
 			}
 			lastDataAt = time.Now()
 			line := ev.line

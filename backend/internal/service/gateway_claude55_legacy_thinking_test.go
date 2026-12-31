@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -247,5 +248,26 @@ func TestClaude55LegacyThinkingProviderMapping(t *testing.T) {
 				require.Equal(t, body, parsed.Body.Bytes())
 			}
 		})
+	}
+}
+
+func TestClaude55LegacyThinkingBridgeOptIn(t *testing.T) {
+	body := []byte(`{"thinking":{"type":"enabled","budget_tokens":2048}}`)
+	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
+		cfg := &config.Config{}
+		req := &apicompat.ResponsesRequest{Model: model, Input: []byte(`"hello"`)}
+		require.Error(t, prepareAnthropicBridgeRequest(cfg, body, req))
+		cfg.Gateway.Claude55LegacyThinkingEnabled = true
+		require.NoError(t, prepareAnthropicBridgeRequest(cfg, body, req))
+		out, err := apicompat.ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, "adaptive", out.Thinking.Type)
+		require.Equal(t, "medium", out.OutputConfig.Effort)
+		req.Reasoning.Effort = "high"
+		require.NoError(t, prepareAnthropicBridgeRequest(cfg, body, req))
+		require.Equal(t, "high", req.Reasoning.Effort)
+		require.Error(t, prepareAnthropicBridgeRequest(cfg, []byte(`{"thinking":{"type":"disabled"}}`), req))
+		req.Model = "claude-sonnet-5-6"
+		require.Error(t, prepareAnthropicBridgeRequest(cfg, body, req))
 	}
 }

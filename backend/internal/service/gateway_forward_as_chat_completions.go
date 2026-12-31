@@ -66,12 +66,12 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
 
-	if err := validateClaude55Request(body, mappedModel); err != nil {
+	responsesReq.Model = mappedModel
+	if err := prepareAnthropicBridgeRequest(s.cfg, body, responsesReq); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
-	responsesReq.Model = mappedModel
-	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(responsesReq)
+	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithPassback(responsesReq, ResolveThinkingProtocol(mappedModel) == ThinkingProtocolPassbackRequired)
 	if err != nil {
 		if isClaude55SignedThinkingModel(mappedModel) {
 			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())

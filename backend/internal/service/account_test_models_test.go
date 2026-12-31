@@ -402,3 +402,114 @@ func TestFetchOpenAIAccountModelsMappingChangesReuseRawCache(t *testing.T) {
 	require.Equal(t, original, after.Body, "projection must not mutate the shared catalog")
 	require.EqualValues(t, 1, calls.Load(), "both mappings must reuse the same discovery cache")
 }
+
+func TestFetchOpenAIAccountModelsAPIKeyKeepsMappedImageModels(t *testing.T) {
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return ordinaryModelsUpstreamResponse(`{"data":[
+			{"id":"gpt-5.6-sol","owned_by":"provider"},
+			{"id":"gpt-6.3-astra","owned_by":"provider"}
+		]}`), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	account.Credentials["model_mapping"] = map[string]any{
+		"gpt-image-2":            "gpt-image-2",
+		"gpt-image-2.5-flare":    "gpt-image-2.5-flare",
+		"gpt-image-2.5-sunburst": "gpt-image-2.5-sunburst",
+		"gpt-image-2.6-flare":    "gpt-image-2.6-flare",
+		"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst",
+		"paint":                  "gpt-image-2.5-flare",
+	}
+
+	models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
+		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "paint",
+	}, pickerModelIDs(models))
+
+	byID := make(map[string]openai.Model, len(models))
+	for _, model := range models {
+		byID[model.ID] = model
+	}
+	require.Equal(t, "GPT Image 2.6 Sunburst", byID["gpt-image-2.6-sunburst"].DisplayName)
+	require.Equal(t, "paint", byID["paint"].DisplayName)
+	for _, id := range []string{"gpt-image-2.6-sunburst", "paint"} {
+		require.Equal(t, "openai", byID[id].OwnedBy)
+		require.Equal(t, "model", byID[id].Type)
+		require.Equal(t, "model", byID[id].Object)
+	}
+	require.NotContains(t, pickerModelIDs(models), "gpt-image-1", "unconfigured local image models stay out")
+	require.NotContains(t, pickerModelIDs(models), "gpt-5.6-sol", "catalog text models outside the mapping stay filtered")
+}
+
+// With filtered passthrough the mapping keys are the account allowlist and the
+// public name is sent unchanged. Configured image keys missing from the
+// upstream catalog must therefore appear just like in mapping mode.
+func TestFetchOpenAIAccountModelsAPIKeyPassthroughFilterKeepsAllowlistedImageModels(t *testing.T) {
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return ordinaryModelsUpstreamResponse(`{"data":[
+			{"id":"gpt-5.6-sol","owned_by":"provider"},
+			{"id":"gpt-6.3-astra","owned_by":"provider"}
+		]}`), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	account.Extra = map[string]any{"openai_passthrough": true, "openai_passthrough_model_filter": true}
+	account.Credentials["model_mapping"] = map[string]any{
+		"gpt-5.6-sol":            "gpt-5.6-sol",
+		"gpt-image-2":            "gpt-image-2",
+		"gpt-image-2.5-flare":    "gpt-image-2.5-flare",
+		"gpt-image-2.5-sunburst": "gpt-image-2.5-sunburst",
+		"gpt-image-2.6-flare":    "gpt-image-2.6-flare",
+		"gpt-image-2.6-sunburst": "gpt-image-2.6-sunburst",
+		"paint":                  "gpt-image-2.5-flare",
+		"gpt-unlisted-text":      "gpt-unlisted-text",
+	}
+
+	models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"gpt-5.6-sol",
+		"gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
+		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst",
+	}, pickerModelIDs(models))
+	require.NotContains(t, pickerModelIDs(models), "gpt-6.3-astra", "catalog entries outside the allowlist stay filtered")
+	require.NotContains(t, pickerModelIDs(models), "paint", "passthrough sends the public name, not the mapping target")
+	require.NotContains(t, pickerModelIDs(models), "gpt-unlisted-text", "this fix stays scoped to configured image models")
+	require.NotContains(t, pickerModelIDs(models), "gpt-image-1", "unconfigured local image models stay out")
+}
+
+// An image-shaped mapping key whose target is not an image model must not be
+// synthesized when that target is missing from the catalog.
+func TestFetchOpenAIAccountModelsAPIKeyDoesNotSynthesizeImagesFromTextTargets(t *testing.T) {
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return ordinaryModelsUpstreamResponse(`{"data":[{"id":"gpt-6-astra","owned_by":"provider"}]}`), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	account.Credentials["model_mapping"] = map[string]any{
+		"gpt-image-2.5-lookalike": "missing-text-target",
+		"gpt-image-2.6-sunburst":  "missing-text-target",
+	}
+
+	models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+	require.NoError(t, err)
+	require.Empty(t, models, "a missing text target must not become a testable image choice")
+}
+
+func TestFetchOpenAIAccountModelsAPIKeyTrimsImageMappingTargetsAndSkipsBlankKeys(t *testing.T) {
+	gateway := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return ordinaryModelsUpstreamResponse(`{"data":[{"id":"gpt-6-astra","owned_by":"provider"}]}`), nil
+	}})
+	svc := &AccountTestService{openaiGatewayService: gateway}
+	account := newCodexModelsAPIKeyTestAccount("https://models.example/v1")
+	account.Credentials["model_mapping"] = map[string]any{
+		"   ":   "gpt-image-2",
+		"paint": "  gpt-image-2.6-sunburst  ",
+	}
+
+	models, err := svc.FetchOpenAIAccountModels(context.Background(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{"paint"}, pickerModelIDs(models))
+}

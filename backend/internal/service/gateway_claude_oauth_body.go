@@ -394,10 +394,11 @@ func (s *GatewayService) applyClaudeCodeOAuthMimicryToBody(
 		return body
 	}
 
+	movedSystem := false
 	systemPromptInjectionEnabled, systemPrompt, systemPromptBlocks := s.claudeOAuthSystemPromptInjectionSettings(ctx)
 	if systemPromptInjectionEnabled {
 		systemPromptBlocks = claudeOAuthSystemPromptBlocksForModel(model, systemPromptBlocks)
-		body = rewriteSystemForNonClaudeCodeWithPromptBlocks(body, normalizeSystemParam(systemRaw), systemPrompt, systemPromptBlocks)
+		body, movedSystem = rewriteSystemAndTrackMove(body, systemRaw, systemPrompt, systemPromptBlocks)
 	}
 
 	normalizeOpts := claudeOAuthNormalizeOptions{}
@@ -424,7 +425,7 @@ func (s *GatewayService) applyClaudeCodeOAuthMimicryToBody(
 	//   1) messages cache：仅在配置开启时清除客户端断点并注入代理断点
 	//   2) tool rewrite：最后改 tools[*].name / tool_choice.name 并在 tools[-1]
 	//      上打断点；mapping 存入 gin.Context 供响应侧 bytes.Replace 还原。
-	body = s.rewriteMessageCacheControlIfEnabled(ctx, body)
+	body = s.rewriteMessageCacheControlIfEnabled(ctx, body, movedSystem)
 
 	if rw := buildToolNameRewriteFromBody(body); rw != nil {
 		body = applyToolNameRewriteToBody(body, rw)
@@ -911,6 +912,13 @@ func extractSystemTextAndCacheControl(system any) (string, any) {
 }
 
 func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expansionPrompt string, blocksConfig string) []byte {
+	updated, _ := rewriteSystemAndTrackMove(body, system, expansionPrompt, blocksConfig)
+	return updated
+}
+
+// Report an actual insertion so an ordinary user message cannot impersonate
+// a moved system block by copying its text prefix.
+func rewriteSystemAndTrackMove(body []byte, system any, expansionPrompt string, blocksConfig string) ([]byte, bool) {
 	system = normalizeSystemParam(system)
 	expansionPrompt = defaultClaudeOAuthExpansionPrompt(expansionPrompt)
 
@@ -936,12 +944,12 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 	}
 	if blockErr != nil {
 		logger.LegacyPrintf("service.gateway", "Warning: failed to build default Claude OAuth system blocks: %v", blockErr)
-		return body
+		return body, false
 	}
 	out, ok := setJSONRawBytes(body, "system", buildJSONArrayRaw(systemBlocks))
 	if !ok {
 		logger.LegacyPrintf("service.gateway", "Warning: failed to set Claude Code system prompt")
-		return body
+		return body, false
 	}
 
 	// 3. 将原始 system prompt 作为 user/assistant 消息对注入到 messages 开头
@@ -969,7 +977,7 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 		})
 		if err1 != nil || err2 != nil {
 			logger.LegacyPrintf("service.gateway", "Warning: failed to marshal system-to-messages injection")
-			return out
+			return out, false
 		}
 
 		// 重建 messages 数组：[instruction, ack, ...originalMessages]
@@ -983,11 +991,11 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 		}
 
 		if next, setOk := setJSONRawBytes(out, "messages", buildJSONArrayRaw(items)); setOk {
-			out = next
+			return next, true
 		}
 	}
 
-	return out
+	return out, false
 }
 
 type cacheControlPath struct {

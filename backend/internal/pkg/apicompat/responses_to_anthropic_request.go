@@ -14,11 +14,18 @@ import (
 // enables Anthropic platform groups to accept OpenAI Responses API requests
 // by converting them to the native /v1/messages format before forwarding upstream.
 func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, error) {
+	return ResponsesToAnthropicRequestWithPassback(req, false)
+}
+
+// ResponsesToAnthropicRequestWithPassback can restore plain thinking blocks
+// for compatible providers that require them in assistant history. Anthropic
+// itself accepts only signed history.
+func ResponsesToAnthropicRequestWithPassback(req *ResponsesRequest, passback bool) (*AnthropicRequest, error) {
 	isSonnet55 := claude.IsSonnet55(req.Model)
 	isHaiku55 := claude.IsHaiku55(req.Model)
 	isFableOrMythos52 := claude.IsFable52(req.Model) || claude.IsMythos52(req.Model)
 	isAdaptiveModel := claude.IsAdaptiveThinkingModel(req.Model)
-	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input, isAdaptiveModel || IsSignedThinkingModel(req.Model))
+	system, messages, err := convertResponsesInputToAnthropic(req.Instructions, req.Input, passback)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +330,7 @@ func mapResponsesEffortToAnthropic(effort string) string {
 // convertResponsesInputToAnthropic extracts system prompt and messages from
 // a Responses API instructions + input array. Returns the system as raw JSON
 // (for Anthropic's polymorphic system field) and a list of Anthropic messages.
-func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMessage, preserveThinking bool) (json.RawMessage, []AnthropicMessage, error) {
+func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMessage, passback bool) (json.RawMessage, []AnthropicMessage, error) {
 	var systemParts []string
 	if strings.TrimSpace(instructions) != "" {
 		systemParts = append(systemParts, strings.TrimSpace(instructions))
@@ -411,7 +418,7 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 		case item.Type == "reasoning":
 			// Only decode marked Anthropic bridge envelopes, not arbitrary
 			// OpenAI ciphertext. The upstream remains responsible for signature validation.
-			if (preserveThinking || strings.HasPrefix(item.EncryptedContent, anthropicThinkingEnvelopePrefix)) && strings.HasPrefix(item.EncryptedContent, anthropicThinkingEnvelopePrefix) {
+			if strings.HasPrefix(item.EncryptedContent, anthropicThinkingEnvelopePrefix) {
 				block, err := decodeAnthropicThinking(item.EncryptedContent)
 				if err != nil {
 					return nil, nil, err
@@ -422,6 +429,15 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 					return nil, nil, err
 				}
 				messages = append(messages, AnthropicMessage{Role: "assistant", Content: content})
+			} else if passback && item.EncryptedContent == "" && item.Summary != nil {
+				// Never copy reasoning into visible text or replay opaque ciphertext.
+				for _, part := range *item.Summary {
+					if part.Type == "summary_text" && strings.TrimSpace(part.Text) != "" {
+						messages = append(messages, anthropicMessageFromBlocks("assistant", []AnthropicContentBlock{{
+							Type: "thinking", Thinking: part.Text,
+						}}))
+					}
+				}
 			}
 
 		case item.Role == "user":
@@ -484,7 +500,11 @@ func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMess
 	// sat between a call and its output), so a second merge restores alternation.
 	messages = mergeConsecutiveMessages(messages)
 	messages = normalizeAnthropicToolPairing(messages)
-	messages = stripTrailingThinkingFromAssistantMessages(messages)
+	// Anthropic forbids a final thinking block. Providers that require
+	// history passback must also receive turns containing only reasoning.
+	if !passback {
+		messages = stripTrailingThinkingFromAssistantMessages(messages)
+	}
 	messages = mergeConsecutiveMessages(messages)
 
 	var system json.RawMessage

@@ -66,6 +66,9 @@
           :disabled="loadingModels || status === 'connecting'"
           value-key="id"
           label-key="display_name"
+          searchable
+          :creatable="isOpenAIAccount && account?.type === 'apikey'"
+          :creatable-prefix="t('admin.accounts.useCustomTestModel')"
           :placeholder="loadingModels ? t('common.loading') + '...' : t('admin.accounts.selectTestModel')"
         >
           <template #option="{ option, selected }">
@@ -79,6 +82,12 @@
             <Icon v-if="selected" name="check" size="sm" class="text-primary-500" :stroke-width="2" />
           </template>
         </Select>
+        <p
+          v-if="isOpenAIAccount && account?.type === 'apikey' && !loadingModels && modelOptionsForMode.length === 0"
+          class="text-xs text-amber-600 dark:text-amber-400"
+        >
+          {{ t('admin.accounts.emptyTestModelsHint') }}
+        </p>
       </div>
 
       <div v-if="isOpenAIAccount" class="space-y-1.5">
@@ -457,9 +466,33 @@ const supportsGeminiImageTest = computed(() => {
 })
 
 const supportsOpenAIImageTest = computed(() => {
-  const modelID = selectedModelId.value.toLowerCase()
-  if (!modelID.startsWith('gpt-image-')) return false
-  return props.account?.platform === 'openai'
+  const account = props.account
+  const selected = selectedModelId.value.trim()
+  if (account?.platform !== 'openai' || !selected || testMode.value === 'compact') return false
+
+  // Keep the public ID in the request. Only the prompt UI needs the target
+  // chosen by the account test service (exact name, then longest prefix).
+  const extra = account.extra
+  const passthrough = typeof extra?.openai_passthrough === 'boolean'
+    ? extra.openai_passthrough
+    : extra?.openai_oauth_passthrough === true
+  const mapping = account.credentials?.model_mapping
+  let target = selected
+  if (!passthrough && mapping && typeof mapping === 'object') {
+    let longest = 0
+    for (const [key, value] of Object.entries(mapping)) {
+      if (typeof value !== 'string') continue
+      if (key === selected) {
+        target = value.trim() || selected
+        break
+      }
+      if (key.length > longest && key.endsWith('*') && selected.startsWith(key.slice(0, -1))) {
+        target = value.trim() || selected
+        longest = key.length
+      }
+    }
+  }
+  return target.toLowerCase().startsWith('gpt-image-')
 })
 
 const isGrokImageModel = (id: string) => {

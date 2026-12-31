@@ -226,7 +226,7 @@ func TestRewriteMessageCacheControlIfEnabled_DefaultKeepsClientAnchors(t *testin
 		{"role":"user","content":[{"type":"text","text":"latest","cache_control":{"type":"ephemeral","ttl":"5m"}}]}
 	]}`)
 
-	out := (&GatewayService{}).rewriteMessageCacheControlIfEnabled(context.Background(), body)
+	out := (&GatewayService{}).rewriteMessageCacheControlIfEnabled(context.Background(), body, false)
 
 	require.JSONEq(t, string(body), string(out))
 	require.Equal(t, "1h", gjson.GetBytes(out, "messages.0.content.0.cache_control.ttl").String())
@@ -246,7 +246,7 @@ func TestRewriteMessageCacheControlIfEnabled_OptInPreservesLegacyRewrite(t *test
 	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{})
 	svc := &GatewayService{settingService: NewSettingService(repo, &config.Config{})}
 
-	out := svc.rewriteMessageCacheControlIfEnabled(context.Background(), body)
+	out := svc.rewriteMessageCacheControlIfEnabled(context.Background(), body, false)
 
 	require.Equal(t, "5m", gjson.GetBytes(out, "messages.0.content.0.cache_control.ttl").String())
 	require.False(t, gjson.GetBytes(out, "messages.2.content.0.cache_control").Exists())

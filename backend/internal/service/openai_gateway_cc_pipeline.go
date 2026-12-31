@@ -313,8 +313,14 @@ type ccStreamScanState struct {
 	// Err 为 scanner 读错误或读间隔超时 errAnthropicNativeStreamIdle（客户端
 	// context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
-	// 把上游截断伪装成正常收尾。
+	// 把上游截断伪装成正常收尾；内容写出之前的上游读断则返回换号错误。
 	Err error
+}
+
+// upstreamReadBroke reports whether the upstream broke the read. The idle
+// timeout is raised locally and keeps its own handling.
+func (st ccStreamScanState) upstreamReadBroke(ctx context.Context) bool {
+	return !errors.Is(st.Err, errAnthropicNativeStreamIdle) && isOpenAIUpstreamStreamReadFailure(st.Err, ctx)
 }
 
 // scanCCStream 驱动两条 CC 回退路径共享的 SSE 读循环：提取 data 行、在 [DONE]
@@ -433,14 +439,19 @@ func logCCStreamMissingDoneSentinel(logPrefix, requestID string) {
 }
 
 // readCCUpstreamJSONResponse 读取并解析 CC 非流式 JSON 响应，失败时以调用方
-// 端点格式回写错误；成功时顺带提取 usage。
+// 端点格式回写错误。上游读取中断时保留换号机会，不提前提交响应。
 func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	c *gin.Context,
 	resp *http.Response,
+	account *Account,
+	upstreamModel string,
 	writeError compatErrorWriter,
 ) (*apicompat.ChatCompletionsResponse, OpenAIUsage, error) {
 	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
+		if isOpenAIUpstreamStreamReadFailure(err, c.Request.Context()) {
+			return nil, OpenAIUsage{}, s.newOpenAIStreamReadFailoverError(c, account, resp.Header, resp.Header.Get("x-request-id"), err, upstreamModel)
+		}
 		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			writeError(c, http.StatusBadGateway, "api_error", "Failed to read upstream response")
 		}

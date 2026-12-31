@@ -327,6 +327,16 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 	}
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
 	resp, err := servertiming.Do(client, req.WithContext(ctx))
+	// A closed pooled connection does not prove that the server received
+	// nothing. Limit our additional attempt to safe, bodyless reads.
+	if err != nil && resp == nil && (req.Method == http.MethodGet || req.Method == http.MethodHead) &&
+		(req.Body == nil || req.Body == http.NoBody) && ctx.Err() == nil &&
+		!service.NonStreamDisconnectDrainFromContext(req.Context()).ClientDisconnected() {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil && urlErr.Err.Error() == "http: server closed idle connection" {
+			resp, err = servertiming.Do(client, req.WithContext(ctx))
+		}
+	}
 	if err != nil {
 		cancel()
 		return resp, err

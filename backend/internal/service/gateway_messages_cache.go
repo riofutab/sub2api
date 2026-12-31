@@ -93,12 +93,25 @@ func addMessageCacheBreakpoints(body []byte) []byte {
 }
 
 // rewriteMessageCacheControlIfEnabled 按系统设置决定是否执行旧版 messages 缓存断点改写。
-func (s *GatewayService) rewriteMessageCacheControlIfEnabled(ctx context.Context, body []byte) []byte {
+func (s *GatewayService) rewriteMessageCacheControlIfEnabled(ctx context.Context, body []byte, movedSystem bool) []byte {
 	if s == nil || !s.isRewriteMessageCacheControlEnabled(ctx) {
 		return body
 	}
-	body = stripMessageCacheControl(body)
-	return addMessageCacheBreakpoints(body)
+	const path = "messages.0.content.0.cache_control"
+	var preserved string
+	if movedSystem {
+		cc := gjson.GetBytes(body, path)
+		if cc.Get("type").String() == "ephemeral" && cc.Get("ttl").String() == cacheTTLTarget1h {
+			preserved = cc.Raw
+		}
+	}
+	body = addMessageCacheBreakpoints(stripMessageCacheControl(body))
+	if preserved != "" {
+		if updated, ok := setJSONRawBytes(body, path, []byte(preserved)); ok {
+			return updated
+		}
+	}
+	return body
 }
 
 func (s *GatewayService) isRewriteMessageCacheControlEnabled(ctx context.Context) bool {

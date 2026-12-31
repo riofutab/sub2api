@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
@@ -647,15 +649,10 @@ func (h *AccountHandler) List(c *gin.Context) {
 	platform := c.Query("platform")
 	accountType := c.Query("type")
 	status := c.Query("status")
-	search := c.Query("search")
+	search := pagination.NormalizeSearch(c.Query("search"), 100)
 	privacyMode := strings.TrimSpace(c.Query("privacy_mode"))
 	sortBy := c.DefaultQuery("sort_by", "name")
 	sortOrder := c.DefaultQuery("sort_order", "asc")
-	// 标准化和验证 search 参数
-	search = strings.TrimSpace(search)
-	if len(search) > 100 {
-		search = search[:100]
-	}
 	lite := parseBoolQueryWithDefault(c.Query("lite"), false)
 	// 调度分需要跨候选池批量打分并读取负载，默认列表不计算；只有前端列可见时才显式开启。
 	includeSchedulerScore := parseBoolQueryWithDefault(c.Query("include_scheduler_score"), false)
@@ -2857,7 +2854,7 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 				"account_id", account.ID, "platform", account.Platform, "error", fetchErr)
 		}
 		// OpenAI 自动透传会绕过常规模型改写，测试/模型列表也应回落到默认模型集。
-		if account.IsOpenAIPassthroughEnabled() {
+		if account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled() {
 			c.Header(modelsListSourceHeader, modelsListSourceLocally)
 			response.Success(c, openai.DefaultModels)
 			return
@@ -2874,11 +2871,15 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 		// return the same list: iterating the map directly randomizes the order.
 		requestedModels := make([]string, 0, len(mapping))
 		for requestedModel := range mapping {
+			requestedModel = strings.TrimSpace(requestedModel)
+			if requestedModel == "" || strings.Contains(requestedModel, "*") {
+				continue
+			}
 			requestedModels = append(requestedModels, requestedModel)
 		}
 		sort.Strings(requestedModels)
 
-		var models []openai.Model
+		models := make([]openai.Model, 0, len(requestedModels))
 		for _, requestedModel := range requestedModels {
 			var found bool
 			for _, dm := range openai.DefaultModels {
@@ -3324,22 +3325,32 @@ func (h *AccountHandler) RefreshTier(c *gin.Context) {
 
 // BatchRefreshTierRequest represents batch tier refresh request
 type BatchRefreshTierRequest struct {
-	AccountIDs []int64 `json:"account_ids"`
+	// Preserve the distinction between an absent filter and explicit null.
+	AccountIDs json.RawMessage `json:"account_ids"`
 }
 
 // BatchRefreshTier handles batch refreshing Google One tier
 // POST /api/v1/admin/accounts/batch-refresh-tier
 func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
-	var req BatchRefreshTierRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		req = BatchRefreshTierRequest{}
+	// An empty body intentionally refreshes all eligible accounts. Malformed
+	// filters must never silently expand into the same operation.
+	var req *BatchRefreshTierRequest
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); errors.Is(err, io.EOF) {
+		req = &BatchRefreshTierRequest{}
+	} else if err != nil || req == nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		response.BadRequest(c, "Malformed batch refresh request")
+		return
 	}
 
 	ctx := c.Request.Context()
 	accounts := make([]*service.Account, 0)
 
 	if len(req.AccountIDs) == 0 {
-		allAccounts, _, err := h.adminService.ListAccounts(ctx, 1, 10000, "gemini", "oauth", "", "", 0, "", "name", "asc")
+		allAccounts, err := listAllPages(func(page, pageSize int) ([]service.Account, int64, error) {
+			return h.adminService.ListAccounts(ctx, page, pageSize, "gemini", "oauth", "", "", 0, "", "name", "asc")
+		}, func(account service.Account) int64 { return account.ID })
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
@@ -3352,7 +3363,18 @@ func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
 			}
 		}
 	} else {
-		fetched, err := h.adminService.GetAccountsByIDs(ctx, req.AccountIDs)
+		var ids []int64
+		if err := json.Unmarshal(req.AccountIDs, &ids); err != nil || len(ids) == 0 {
+			response.BadRequest(c, "account_ids must be a non-empty array of account IDs")
+			return
+		}
+		for _, id := range ids {
+			if id <= 0 {
+				response.BadRequest(c, "account_ids must contain positive account IDs")
+				return
+			}
+		}
+		fetched, err := h.adminService.GetAccountsByIDs(ctx, ids)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return

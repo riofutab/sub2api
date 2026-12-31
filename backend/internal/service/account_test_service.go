@@ -215,15 +215,18 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 			model.Type = "model"
 		}
 	}
-	// Codex discovery lists Responses drivers, not image_generation tool models.
-	// Add locally supported image choices only for OAuth accounts; keep the
-	// shared upstream catalog and API-key discovery authoritative.
-	if account != nil && account.IsOpenAIOAuthLike() {
+	// Only the test picker supplements supported image choices. Keep the
+	// shared upstream catalog untouched for discovery and routing.
+	if account != nil && (account.IsOpenAIOAuthLike() || account.IsOpenAIApiKey()) {
 		seen := make(map[string]struct{}, len(payload.Data))
 		for _, model := range payload.Data {
 			seen[model.ID] = struct{}{}
 		}
-		payload.Data = append(payload.Data, openAIOAuthSupplementImageModels(account, seen)...)
+		if account.IsOpenAIOAuthLike() {
+			payload.Data = append(payload.Data, openAIOAuthSupplementImageModels(account, seen)...)
+		} else {
+			payload.Data = append(payload.Data, openAIAPIKeySupplementImageModels(account, seen)...)
+		}
 	}
 	// The upstream catalog is not authoritative for what this account can serve:
 	// the gateway routes by mapping and never consults it. A configured alias
@@ -244,7 +247,7 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 			}
 			sort.Strings(aliases)
 			for _, alias := range aliases {
-				if strings.Contains(alias, "*") || seen[alias] {
+				if strings.TrimSpace(alias) == "" || strings.Contains(alias, "*") || seen[alias] {
 					continue
 				}
 				// An image-shaped public name drives the picker's image test mode,
@@ -876,7 +879,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	mode = normalizeAccountTestMode(mode)
 
 	// Default to openai.DefaultTestModel for OpenAI testing
-	testModelID := modelID
+	testModelID := strings.TrimSpace(modelID)
 	if testModelID == "" {
 		testModelID = openai.DefaultTestModel
 	}
@@ -885,7 +888,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// account model mapping. Native remote compaction v2 rides the ordinary
 	// /responses wire and does NOT apply the legacy compact-only mapping
 	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
-	testModelID = account.GetMappedModel(testModelID)
+	if account != nil && !account.IsOpenAIPassthroughEnabled() {
+		if mapped := strings.TrimSpace(account.GetMappedModel(testModelID)); mapped != "" {
+			testModelID = mapped
+		}
+	}
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}

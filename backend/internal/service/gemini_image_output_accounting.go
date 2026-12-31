@@ -100,13 +100,44 @@ func countGeminiImageOutputs(payload []byte) int {
 	}
 	count := 0
 	gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
+		// Only pair inline/file parts when their encoded bytes and MIME agree.
+		// A remote URI alone gives no evidence of a mirror. Never fetch it.
+		type imageKey struct{ mime, data string }
+		var unmatched map[imageKey]int
 		rasterCount := 0
 		svgCount := 0
 		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
 			if part.Get("thought").Bool() {
 				return true
 			}
-			switch geminiPartImageKind(part) {
+			kind, mime, data, file := geminiPartImage(part)
+			if kind == geminiImagePartNone {
+				return true
+			}
+			if file {
+				meta, payload, ok := strings.Cut(data, ",")
+				if ok && strings.EqualFold(meta, "data:"+mime+";base64") {
+					data = payload
+				} else {
+					data = ""
+				}
+			}
+			if data != "" {
+				key := imageKey{mime, data}
+				if unmatched == nil {
+					unmatched = make(map[imageKey]int)
+				}
+				delta := 1
+				if file {
+					delta = -1
+				}
+				paired := unmatched[key]*delta < 0
+				unmatched[key] += delta
+				if paired {
+					return true
+				}
+			}
+			switch kind {
 			case geminiImagePartRaster:
 				rasterCount++
 			case geminiImagePartSVG:
@@ -128,7 +159,7 @@ const (
 	geminiImagePartSVG
 )
 
-func geminiPartImageKind(part gjson.Result) geminiImagePartKind {
+func geminiPartImage(part gjson.Result) (kind geminiImagePartKind, mime, payload string, file bool) {
 	for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
 		image := part.Get(key)
 		mimeType := image.Get("mimeType")
@@ -141,7 +172,8 @@ func geminiPartImageKind(part gjson.Result) geminiImagePartKind {
 			continue
 		}
 		data := image.Get("data")
-		if key == "fileData" || key == "file_data" {
+		file = key == "fileData" || key == "file_data"
+		if file {
 			data = image.Get("fileUri")
 			if !data.Exists() {
 				data = image.Get("file_uri")
@@ -149,10 +181,10 @@ func geminiPartImageKind(part gjson.Result) geminiImagePartKind {
 		}
 		// 只认带有实际数据或 URI 的图片 part；同一个 part 最多计费一次。
 		if data.Type == gjson.String && strings.TrimSpace(data.String()) != "" {
-			return kind
+			return kind, normalizedMIME, strings.TrimSpace(data.String()), file
 		}
 	}
-	return geminiImagePartNone
+	return geminiImagePartNone, "", "", false
 }
 
 func geminiImageKindForMIME(mimeType string) geminiImagePartKind {

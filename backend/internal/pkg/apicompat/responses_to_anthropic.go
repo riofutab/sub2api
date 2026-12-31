@@ -596,7 +596,13 @@ func resToAnthRecoverText(text string, part responsesTextPart, state *ResponsesE
 	if text == delivered || !strings.HasPrefix(text, delivered) {
 		return nil
 	}
-	return resToAnthEmitText(text[len(delivered):], part, state)
+	// Some providers append a closing tag only to the final text. Recover
+	// real tails (including whitespace, CJK and refusals) without that tag.
+	suffix := text[len(delivered):]
+	if !part.Refusal && delivered != "" && strings.TrimSpace(suffix) == "</content>" {
+		return nil
+	}
+	return resToAnthEmitText(suffix, part, state)
 }
 
 // resToAnthHandleTextDone recovers text that upstream carried only on the done

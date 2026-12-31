@@ -142,11 +142,14 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		injectedBody = reconciled
 	}
 
-	injectedBody = ensureGeminiFunctionCallThoughtSignatures(injectedBody)
 	// Some Gemini clients (e.g. go-genai based ones) drop functionCall.id /
 	// functionResponse.id when replaying history. Antigravity forwards Claude
 	// models to Anthropic, which requires tool_use.id, so fill them in (#9481).
-	injectedBody = ensureGeminiFunctionCallIDs(injectedBody)
+	baseInjectedBody := ensureGeminiFunctionCallIDs(injectedBody)
+	injectedBody = baseInjectedBody
+	if !isClaudeModelName(mappedModel) {
+		injectedBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+	}
 
 	// 模型经过映射改写（例如裸模型 gemini-4-argon → 带档位后缀 gemini-4-argon-low）时，
 	// 按目标模型能力归一化 thinkingConfig，避免透传冲突/不支持的 thinkingLevel（如 MINIMAL）。
@@ -217,7 +220,11 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 			if fallbackModel != "" && fallbackModel != mappedModel {
 				logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity] Model not found (%s), retrying with fallback model %s (account: %s)", mappedModel, fallbackModel, account.Name)
 
-				fallbackBody := normalizeAntigravityGeminiThinkingConfigBytes(injectedBody, fallbackModel)
+				fallbackBody := baseInjectedBody
+				if !isClaudeModelName(fallbackModel) {
+					fallbackBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
+				}
+				fallbackBody = normalizeAntigravityGeminiThinkingConfigBytes(fallbackBody, fallbackModel)
 				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, fallbackBody)
 				if err == nil {
 					fallbackReq, err := antigravity.NewAPIRequest(ctx, upstreamAction, accessToken, fallbackWrapped)
@@ -244,6 +251,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusBadRequest &&
 			s.settingService != nil &&
 			s.settingService.IsSignatureRectifierEnabled(ctx) &&
+			!isClaudeModelName(mappedModel) &&
 			isSignatureRelatedError(signatureCheckBody) &&
 			bytes.Contains(injectedBody, []byte(`"thoughtSignature"`)) {
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(signatureCheckBody)))

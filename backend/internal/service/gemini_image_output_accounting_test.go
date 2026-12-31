@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -492,4 +493,25 @@ data: {"usageMetadata":{"cachedContentTokenCount":0}}
 	require.Equal(t, map[string]any{
 		"promptTokenCount": float64(13), "cachedContentTokenCount": float64(0), "candidatesTokenCount": float64(9),
 	}, result["usageMetadata"])
+}
+
+func TestCountGeminiImageOutputsPairsOnlyIdenticalData(t *testing.T) {
+	inline := `{"inlineData":{"mimeType":"image/png","data":"` + geminiTestPNG + `"}}`
+	mirror := `{"file_data":{"mime_type":"image/png","file_uri":"data:image/png;base64,` + geminiTestPNG + `"}}`
+	for _, tc := range []struct {
+		parts []string
+		want  int
+	}{
+		{[]string{inline, mirror}, 1},
+		{[]string{mirror, inline}, 1},
+		{[]string{inline, inline, mirror}, 2},
+		{[]string{inline, mirror, mirror}, 2},
+		{[]string{inline, strings.Replace(mirror, geminiTestPNG, "aW1hZ2U=", 1)}, 2},
+		{[]string{inline, `{"fileData":{"mimeType":"image/png","fileUri":"https://example.invalid/1.png"}}`}, 2},
+	} {
+		body := geminiImageResponse(strings.Join(tc.parts, ","))
+		require.Equal(t, tc.want, countGeminiImageOutputs([]byte(body)), body)
+	}
+	body := fmt.Sprintf(`{"candidates":[{"content":{"parts":[%s]}},{"content":{"parts":[%s]}}]}`, inline, mirror)
+	require.Equal(t, 2, countGeminiImageOutputs([]byte(body)))
 }

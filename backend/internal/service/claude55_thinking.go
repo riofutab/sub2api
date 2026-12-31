@@ -3,6 +3,8 @@ package service
 import (
 	"fmt"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -95,4 +97,24 @@ func (s *GatewayService) prepareClaude55Request(account *Account, parsed *Parsed
 		}
 	}
 	return validateClaude55Request(parsed.Body.Bytes(), model)
+}
+
+// Validate the final mapped model on both Chat and Responses entry points.
+// The bridge has already parsed the request, so carry across any normalized
+// effort without overriding an explicit OpenAI reasoning setting.
+func prepareAnthropicBridgeRequest(cfg *config.Config, body []byte, req *apicompat.ResponsesRequest) error {
+	if cfg != nil && cfg.Gateway.Claude55LegacyThinkingEnabled {
+		if normalized, changed := NormalizeClaude55LegacyThinking(body, req.Model); changed {
+			body = normalized
+			if effort := gjson.GetBytes(body, "output_config.effort").String(); effort != "" {
+				if req.Reasoning == nil {
+					req.Reasoning = &apicompat.ResponsesReasoning{}
+				}
+				if req.Reasoning.Effort == "" {
+					req.Reasoning.Effort = effort
+				}
+			}
+		}
+	}
+	return validateClaude55Request(body, req.Model)
 }

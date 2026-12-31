@@ -126,3 +126,81 @@ func TestSyncBalanceCacheAfterDeduction_QueuesDeductWhenBalanceStillEligible(t *
 		return cache.deductCalls.Load() == 1
 	}, 2*time.Second, 10*time.Millisecond)
 }
+
+type canceledSubRepoStub struct{ userSubRepoNoop }
+
+func (canceledSubRepoStub) GetActiveByUserIDAndGroupID(ctx context.Context, _, _ int64) (*UserSubscription, error) {
+	return nil, ctx.Err()
+}
+
+// 客户端断开导致的读取失败不是计费服务故障，不得计入熔断，也不得占用半开探测名额。
+func TestCheckBillingEligibility_ClientCanceledDoesNotTripCircuitBreaker(t *testing.T) {
+	tests := []struct {
+		name         string
+		group        *Group
+		subscription *UserSubscription
+	}{
+		{name: "balance"},
+		{
+			name:         "subscription",
+			group:        &Group{ID: 4, SubscriptionType: SubscriptionTypeSubscription},
+			subscription: &UserSubscription{ID: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Billing.CircuitBreaker = config.CircuitBreakerConfig{Enabled: true, FailureThreshold: 1, HalfOpenRequests: 1}
+			userRepo := &mockUserRepo{getByIDErr: context.Canceled}
+			svc := NewBillingCacheService(nil, userRepo, canceledSubRepoStub{}, nil, nil, nil, cfg, nil)
+			t.Cleanup(svc.Stop)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			check := func() error {
+				return svc.CheckBillingEligibility(ctx, &User{ID: 1}, nil, tt.group, tt.subscription, "")
+			}
+
+			err := check()
+			require.ErrorIs(t, err, context.Canceled)
+			require.NotErrorIs(t, err, ErrBillingServiceUnavailable)
+			require.True(t, svc.circuitBreaker.Allow())
+
+			svc.circuitBreaker.state = billingCircuitHalfOpen
+			svc.circuitBreaker.halfOpenRemaining = 1
+			require.ErrorIs(t, check(), context.Canceled)
+			require.True(t, svc.circuitBreaker.Allow())
+		})
+	}
+}
+
+func TestCheckBillingEligibility_FailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		cancel   bool
+		wantOpen bool
+	}{
+		{"clientCanceled", context.Canceled, true, false},
+		{"timeout", context.DeadlineExceeded, false, true},
+		{"serverCanceled", context.Canceled, false, true},
+		{"realError", errors.New("database offline"), false, true},
+		{"realErrorConcurrentDisconnect", errors.New("database offline"), true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Billing.CircuitBreaker = config.CircuitBreakerConfig{Enabled: true, FailureThreshold: 5, HalfOpenRequests: 1}
+			svc := NewBillingCacheService(nil, &mockUserRepo{getByIDErr: tc.err}, nil, nil, nil, nil, cfg, nil)
+			defer svc.Stop()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			for i := 0; i < 5; i++ {
+				_ = svc.CheckBillingEligibility(ctx, &User{ID: 1}, nil, nil, nil, "")
+			}
+			require.Equal(t, tc.wantOpen, svc.circuitBreaker.state == billingCircuitOpen)
+		})
+	}
+}

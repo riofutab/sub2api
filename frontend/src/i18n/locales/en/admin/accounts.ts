@@ -1735,6 +1735,9 @@ export default {
       testAccountTypeLabel: 'Account type: {type}',
       selectTestModel: 'Select Test Model',
       unlistedModelHint: 'Not listed upstream',
+      useCustomTestModel: 'Use model',
+      emptyTestModelsHint:
+        'Upstream returned no matching models for this account. You can type a model ID directly to test.',
       testModel: 'Test model',
       testPrompt: 'Prompt: "hi"',
       imagePromptLabel: 'Image prompt',
