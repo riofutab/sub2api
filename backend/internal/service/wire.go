@@ -954,6 +954,7 @@ var ProviderSet = wire.NewSet(
 	ProvideUpstreamBillingProbeService,
 	ProvideOllamaCloudUsageService,
 	ProvideOpenCodeGoUsageService,
+	NewOpenAIModelFingerprintService,
 	ProvideSettingService,
 	NewDataManagementService,
 	ProvideBackupService,

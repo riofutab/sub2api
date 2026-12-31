@@ -71,6 +71,7 @@ type AccountHandler struct {
 	ollamaCloudUsage        *service.OllamaCloudUsageService
 	cfg                     *config.Config
 	opencodeGoUsage         *service.OpenCodeGoUsageService
+	openAIModelFingerprint  *service.OpenAIModelFingerprintService
 }
 
 // SetUpstreamBillingProbeService attaches the optional remote billing probe service.
@@ -84,6 +85,11 @@ func (h *AccountHandler) SetOllamaCloudUsageService(usage *service.OllamaCloudUs
 
 func (h *AccountHandler) SetOpenCodeGoUsageService(usage *service.OpenCodeGoUsageService) {
 	h.opencodeGoUsage = usage
+}
+
+// SetOpenAIModelFingerprintService attaches the OpenAI silent-downgrade fingerprint service.
+func (h *AccountHandler) SetOpenAIModelFingerprintService(fingerprint *service.OpenAIModelFingerprintService) {
+	h.openAIModelFingerprint = fingerprint
 }
 
 // NewAccountHandler creates a new admin account handler
