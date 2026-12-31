@@ -63,6 +63,24 @@ func (t *openAIRawStreamTerminalState) ObserveDataLine(payload string) {
 	}
 }
 
+// openAIChatStreamErrorMessage 返回 chunk 里 error 的文字，没有报错时返回空串。
+func openAIChatStreamErrorMessage(payload string) string {
+	upstream := gjson.Get(payload, "error")
+	if !upstream.Exists() || !gjson.Valid(payload) {
+		return ""
+	}
+	if upstream.Type == gjson.String {
+		return strings.TrimSpace(upstream.Str)
+	}
+	for _, field := range []string{"message", "code", "type"} {
+		text := strings.TrimSpace(upstream.Get(field).String())
+		if text != "" && (field != "code" || text != "0") {
+			return text
+		}
+	}
+	return ""
+}
+
 // Terminated 表示上游给出过终止信号。
 func (t *openAIRawStreamTerminalState) Terminated() bool {
 	return t != nil && (t.sawDone || t.sawUsage || t.sawFinishReason)

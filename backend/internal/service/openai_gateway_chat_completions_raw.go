@@ -405,8 +405,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			payloadBytes := []byte(payload)
 			payloadType := strings.TrimSpace(gjson.Get(payload, "type").String())
-			if gjson.Get(payload, "error").IsObject() || payloadType == "response.failed" || eventType == "error" || eventType == "response.failed" {
+			chunkError := openAIChatStreamErrorMessage(payload)
+			if chunkError != "" || payloadType == "response.failed" || eventType == "error" || eventType == "response.failed" {
 				message := extractOpenAISSEErrorMessage(payloadBytes)
+				if message == "" {
+					message = chunkError
+				}
 				shouldFailover := openAIStreamErrorEventShouldFailover(payloadBytes, message)
 				if payloadType == "response.failed" || eventType == "response.failed" {
 					shouldFailover = openAIStreamFailedEventShouldFailover(payloadBytes, message)
@@ -417,6 +421,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 				message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 				streamError = fmt.Errorf("upstream response failed: %s", message)
+				c.Set(OpsUnreadStreamFailureKey, func() {
+					MarkOpsStreamFailure(c, "upstream_error", "", message, http.StatusBadGateway)
+				})
 				// Discard the buffered preamble, but preserve the raw error event.
 				if !clientOutputStarted {
 					pendingLines = pendingLines[:0]

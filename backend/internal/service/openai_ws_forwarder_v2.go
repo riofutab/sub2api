@@ -215,7 +215,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			return AccountProxyURLFailClosed(account)
 		}(),
 	}
-	lease, err := s.acquireOpenAIWSWithOAuthRecovery(acquireCtx, &acquireReq)
+	tokenRefreshed := false
+	lease, err := s.acquireOpenAIWSWithOAuthRecovery(acquireCtx, &acquireReq, &tokenRefreshed)
 	if err != nil {
 		var agentDialErr *openAIWSDialError
 		if s.isAgentIdentityAccount(ctx, account) && errors.As(err, &agentDialErr) && isAgentIdentityTaskInvalidWSDialError(agentDialErr) && agentTaskRecoveryTried != nil && !*agentTaskRecoveryTried {

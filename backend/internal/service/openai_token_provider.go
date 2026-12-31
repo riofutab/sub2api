@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 const (
@@ -152,7 +154,7 @@ func (p *OpenAITokenProvider) GetAccessToken(ctx context.Context, account *Accou
 				return token, nil
 			}
 		} else if err != nil {
-			slog.Warn("openai_token_cache_get_failed", "account_id", account.ID, "error", err)
+			slog.Log(ctx, openAITokenCacheErrorLevel(err), "openai_token_cache_get_failed", "account_id", account.ID, "error", err)
 		}
 	}
 
@@ -216,7 +218,7 @@ func (p *OpenAITokenProvider) GetAccessToken(ctx context.Context, account *Accou
 		} else if lockErr != nil {
 			p.metrics.lockAcquireFailure.Add(1)
 			p.metrics.touchNow()
-			slog.Warn("openai_token_lock_failed", "account_id", account.ID, "error", lockErr)
+			slog.Log(ctx, openAITokenCacheErrorLevel(lockErr), "openai_token_lock_failed", "account_id", account.ID, "error", lockErr)
 		} else {
 			p.metrics.lockContention.Add(1)
 			p.metrics.touchNow()
@@ -266,7 +268,7 @@ func (p *OpenAITokenProvider) GetAccessToken(ctx context.Context, account *Accou
 				}
 			}
 			if err := p.tokenCache.SetAccessToken(ctx, cacheKey, accessToken, ttl); err != nil {
-				slog.Warn("openai_token_cache_set_failed", "account_id", account.ID, "error", err)
+				slog.Log(ctx, openAITokenCacheErrorLevel(err), "openai_token_cache_set_failed", "account_id", account.ID, "error", err)
 			}
 		}
 	}
@@ -344,6 +346,7 @@ func (p *OpenAITokenProvider) refreshRejectedAccessToken(ctx context.Context, ac
 	result, err := p.refreshAPI.RefreshIfNeeded(withOAuthRefreshRequestPath(ctx), account, executor, 0)
 	if err != nil {
 		p.metrics.refreshFailure.Add(1)
+		p.disableAccountRejectedRefreshToken(ctx, expected, err)
 		return "", err
 	}
 	// A reused winner may bypass the executor's cancellation check.
@@ -419,11 +422,39 @@ func (p *OpenAITokenProvider) blockAccountScheduling(account *Account, reason st
 	}
 }
 
+func openAITokenCacheErrorLevel(err error) slog.Level {
+	if errors.Is(err, context.Canceled) {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
+}
+
 func (p *OpenAITokenProvider) evictAccessToken(ctx context.Context, account *Account) {
 	if p.tokenCache != nil {
 		if err := p.tokenCache.DeleteAccessToken(ctx, OpenAITokenCacheKey(account)); err != nil {
-			slog.Warn("openai_token_provider.cache_delete_failed", "account_id", account.ID, "error", err)
+			slog.Log(ctx, openAITokenCacheErrorLevel(err), "openai_token_provider.cache_delete_failed", "account_id", account.ID, "error", err)
 		}
+	}
+}
+
+// disableAccountRejectedRefreshToken stops scheduling an account whose access
+// token and refresh token were both rejected. The background refresher applies
+// the same policy but only runs near the stored expiry, which can be days away.
+func (p *OpenAITokenProvider) disableAccountRejectedRefreshToken(ctx context.Context, expected *Account, refreshErr error) {
+	if !isOpenAIRefreshTokenRejected(refreshErr) {
+		return
+	}
+	stateCtx, cancel := openAIAccountStateContext(ctx)
+	defer cancel()
+	// A concurrent refresh or reauthorization makes this rejection obsolete.
+	fresh, err := p.accountRepo.GetByID(stateCtx, expected.ID)
+	if err != nil || fresh == nil || fresh.GetOpenAIRefreshToken() != expected.GetOpenAIRefreshToken() {
+		return
+	}
+	p.blockAccountScheduling(fresh, "token_refresh_non_retryable")
+	reason := "Token refresh failed (non-retryable): " + logredact.RedactText(refreshErr.Error())
+	if err := p.accountRepo.SetError(stateCtx, fresh.ID, reason); err != nil {
+		slog.Warn("openai_token_provider.set_error_failed", "account_id", fresh.ID, "error", err)
 	}
 }
 

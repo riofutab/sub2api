@@ -199,6 +199,11 @@ func DetectOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) (hit bool
 	return false, "", "", "", ""
 }
 
+func isOpenAIUpstreamSafetyRefusal(statusCode int, payload []byte) bool {
+	hit, _, _, _, _ := DetectOpenAIUpstreamSafetyRefusal(statusCode, payload)
+	return hit
+}
+
 // MarkOpenAIUpstreamSafetyEvent detects and marks a non-cyber OpenAI upstream
 // safety rejection on c. Returns true when marked.
 func MarkOpenAIUpstreamSafetyEvent(c *gin.Context, statusCode int, payload []byte, upstreamRequestID string) bool {

@@ -469,7 +469,7 @@ func (s *OpenAIGatewayService) handleOpenAIWSIngressDialFailure(
 		return s.newOpenAIAccountFailoverError(account, http.StatusTooManyRequests, respHeaders, respBody, strings.TrimSpace(err.Error()), shouldDisable, false), true
 	}
 
-	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+	if (statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden) && !isOpenAIContentRejection(respBody) {
 		recordOpenAIWSDialOpsError(c, account, statusCode, err, respHeaders, respBody, passthrough)
 		shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, respHeaders, respBody, canonicalModel)
 		if allowCrossAccountFailover {

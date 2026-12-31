@@ -266,6 +266,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	writeEvents(held)
 
 	if scan.Err != nil {
+		if status, errType, _, message := s.rejectedChatStreamError(c, account, scan.Err); status != 0 && !clientDisconnected {
+			writeAnthropicError(c, status, errType, message)
+		}
 		// Broken upstream read: skip finalization so no synthetic message_stop
 		// masks the truncation, and surface the error to flag usage incomplete
 		// (mirrors forwardResponsesViaRawChatCompletions).

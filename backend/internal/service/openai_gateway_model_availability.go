@@ -75,6 +75,11 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
 				diag.HasRetiredSubscriptionModel = true
 			}
+			// The provider already said this plan does not include the model, so
+			// waiting for the cooldown is not a reason to report a rate limit.
+			if cooldown, active := accounts[i].activeModelRateLimitDiagnostic(ctx, requestedModel); active && cooldown.Reason == upstreamCodexPlanGatedModelReason {
+				continue
+			}
 			// Mirrors the per-candidate filter used during account selection
 			// (openai_account_scheduler.isAccountRequestCompatible): empty
 			// model_mapping accepts everything; otherwise the explicit / wildcard

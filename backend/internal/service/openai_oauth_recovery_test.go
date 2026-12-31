@@ -36,7 +36,7 @@ func TestOpenAIOAuth401HTTPRecoveryBoundaries(t *testing.T) {
 		}{
 			{name: "revoked", body: `{"error":{"code":"token_revoked"}}`, requests: 1},
 			{name: "invalidated", body: `{"error":{"code":"token_invalidated"}}`, requests: 1},
-			{name: "detail_unauthorized", body: `{"detail":"Unauthorized"}`, requests: 1},
+			{name: "detail_unauthorized", body: `{"detail":"Unauthorized"}`, requests: 2, refreshes: 1},
 			{name: "scope", body: `{"error":{"message":"Missing scopes: api.responses.write."}}`, requests: 1},
 			{name: "api_key", kind: "api_key", requests: 1},
 			{name: "setup_token", kind: "setup_token", requests: 1},

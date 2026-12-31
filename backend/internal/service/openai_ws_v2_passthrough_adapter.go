@@ -942,6 +942,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2PassthroughAttempt(
 
 	agentTaskRecoveryTried := false
 	oauthRecoveryTried := false
+	handshakeTokenRefreshed := false
 	var upstreamConn openAIWSClientConn
 	statusCode := 0
 	var handshakeHeaders http.Header
@@ -966,6 +967,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2PassthroughAttempt(
 		if statusCode == http.StatusUnauthorized && !oauthRecoveryTried {
 			oauthRecoveryTried = true
 			if freshToken, refreshed := s.tryRefreshOpenAIOAuth401(ctx, account, statusCode, responseBody, strings.TrimPrefix(headers.Get("Authorization"), "Bearer ")); refreshed {
+				handshakeTokenRefreshed = true
 				headers = headers.Clone()
 				headers.Set("Authorization", "Bearer "+freshToken)
 				continue
@@ -986,6 +988,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2PassthroughAttempt(
 		)
 		if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, capturedSessionModel, dialErr, true, true); handled {
 			return mappedErr
+		}
+		if failoverErr := s.handleOpenAIWSDialAccountFailure(ctx, account, capturedSessionModel, dialErr); failoverErr != nil {
+			return failoverErr
 		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}
@@ -1400,6 +1405,31 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2PassthroughAttempt(
 					}
 				case "response.incomplete":
 					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+				}
+				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied {
+					// The frame relay cannot resend a turn; a refreshed account only
+					// stays schedulable while this request moves on. The first turn
+					// shares its single refresh with the handshake.
+					var failoverErr *UpstreamFailoverError
+					if !handshakeTokenRefreshed || completedTurns.Load() > 0 {
+						_, failoverErr = s.refreshOpenAIWSEventToken(ctx, account, handshakeHeaders, payload, strings.TrimPrefix(headers.Get("Authorization"), "Bearer "))
+					}
+					if failoverErr == nil {
+						failoverErr = s.handleOpenAIWSAccountFailureEvent(ctx, account, capturedSessionModel, handshakeHeaders, payload)
+					}
+					if failoverErr != nil {
+						failureAccountSideEffectsApplied = true
+						if !wroteDownstream && completedTurns.Load() > 0 {
+							return NewOpenAIWSClientCloseError(
+								coderws.StatusTryAgainLater,
+								"upstream account unavailable; please reconnect",
+								errors.New("later passthrough turn hit an account failure before output"),
+							)
+						}
+						if !wroteDownstream {
+							return failoverErr
+						}
+					}
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
