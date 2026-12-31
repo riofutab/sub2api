@@ -377,6 +377,10 @@ func cnProviderThresholdCandidates(account *Account, provider string) []*account
 	if provider == PlatformCommandCode && !commandCodeWindowsBinding(account.Extra) {
 		return nil
 	}
+	// 从套餐改成按量付费的账号还留着旧的用量快照。
+	if (account.IsCNProvider() && account.GetAccountMode() == AccountModePayG) || account.IsOpenCodeZen() {
+		return nil
+	}
 	candidates := []*accountSchedulingThresholdCandidate{
 		cnThresholdCandidate(account.Extra, provider, "5h"),
 		cnThresholdCandidate(account.Extra, provider, "weekly"),

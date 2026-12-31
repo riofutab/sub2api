@@ -689,6 +689,10 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 					response.Parts = append(response.Parts, GeminiFunctionResponsePart{InlineData: part.InlineData})
 				}
 			}
+			// Claude 模型不改：Google 没有写明怎么把 error 转给 Claude。
+			if block.IsError && allowDummyThought {
+				response.Response = map[string]any{"error": resultContent}
+			}
 			toolResults = append(toolResults, GeminiPart{FunctionResponse: response})
 			if !multimodalToolResults {
 				parts = append(parts, media...)
@@ -1004,6 +1008,10 @@ func isWebSearchTool(tool ClaudeTool) bool {
 	if strings.HasPrefix(tool.Type, "web_search") || tool.Type == "google_search" {
 		return true
 	}
+	// 带 input_schema 的是客户端自己的工具，只是恰好同名。
+	if tool.InputSchema != nil || (tool.Custom != nil && tool.Custom.InputSchema != nil) {
+		return false
+	}
 
 	name := strings.TrimSpace(tool.Name)
 	switch name {
@@ -1045,22 +1053,18 @@ func buildTools(tools []ClaudeTool) []GeminiToolDeclaration {
 			continue
 		}
 
-		var description string
-		var inputSchema map[string]any
+		description := tool.Description
+		inputSchema := tool.InputSchema
 
-		// 检查是否为 custom 类型工具 (MCP)
+		// custom 类型的 schema 可以在 custom 字段里 (MCP)，也可以在顶层
 		if tool.Type == "custom" {
-			if tool.Custom == nil || tool.Custom.InputSchema == nil {
+			if tool.Custom != nil && tool.Custom.InputSchema != nil {
+				description = tool.Custom.Description
+				inputSchema = tool.Custom.InputSchema
+			} else if inputSchema == nil {
 				log.Printf("[Warning] Skipping invalid custom tool '%s': missing custom spec or input_schema", tool.Name)
 				continue
 			}
-			description = tool.Custom.Description
-			inputSchema = tool.Custom.InputSchema
-
-		} else {
-			// 标准格式: 从顶层字段获取
-			description = tool.Description
-			inputSchema = tool.InputSchema
 		}
 
 		// 清理 JSON Schema

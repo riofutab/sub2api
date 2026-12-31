@@ -144,6 +144,10 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	}
 	tlsProfile := s.tlsFPProfileService.ResolveTLSProfile(account)
 
+	if err := replaceBody(FilterWebSearchHistoryBlocks(body, reqModel)); err != nil {
+		return err
+	}
+
 	// 构建并发送上游请求（并发 token 轮换导致 401 时重试一次）
 	var acceptedWireBody []byte
 	var resp *http.Response
@@ -284,7 +288,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 }
 
 // forwardCountTokensAnthropicAPIKeyPassthrough 透传 count_tokens 请求；upstreamModel 是 body 中实际发往上游的模型，
-// 仅用于上游错误处理按模型隔离。
+// 用于过滤历史里的搜索块，以及上游错误处理按模型隔离。
 func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx context.Context, c *gin.Context, account *Account, body []byte, upstreamModel string) error {
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
@@ -296,6 +300,7 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		return fmt.Errorf("anthropic api key passthrough requires apikey token, got: %s", tokenType)
 	}
 
+	body = FilterWebSearchHistoryBlocks(body, upstreamModel)
 	upstreamReq, err := s.buildCountTokensRequestAnthropicAPIKeyPassthrough(ctx, c, account, body, token)
 	if err != nil {
 		var blocked *BetaBlockedError
